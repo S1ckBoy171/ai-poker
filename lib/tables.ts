@@ -1,8 +1,8 @@
 // Human-only friend tables. The server owns the game; each player only ever receives their own view of it.
 import { randomBytes } from "node:crypto";
-import { prisma } from "./db";
+import { prisma, saveHands } from "./db";
 import type { Prisma } from "./generated/prisma/client";
-import { act, addPlayer, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
+import { act, addPlayer, handRecord, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
 import { joinSeat } from "./table-shape";
 
@@ -79,19 +79,44 @@ async function updateTable(code: string, change: (table: TableData) => boolean):
     if (!row) {
       return fail(404, "No table with that code.");
     }
-    const table = structuredClone(row.data as unknown as TableData);
+    const before = row.data as unknown as TableData;
+    const table = structuredClone(before);
     if (!change(table)) {
       return table;
     }
+    const ended = table.endedHand ?? (table.game && { game: table.game, userIds: table.seats.map((seat) => seat.userId) });
+    delete table.endedHand;
     const { count } = await prisma.table.updateMany({
       where: { code, version: row.version },
       data: { data: table as unknown as Prisma.InputJsonObject, version: { increment: 1 } },
     });
     if (count) {
+      await saveFinishedHand(before.game, ended);
       return table;
     }
   }
   return fail(409, "The table is busy, try again.");
+}
+
+/**
+ * When a write finishes a hand, put it in the history of every account dealt into it, each copy as their own seat saw
+ * it. Best-effort: a failed save never undoes the move. The next deal always comes in a later write (it waits
+ * NEXT_HAND_MS), so a finished hand is always seen here.
+ */
+async function saveFinishedHand(before: Game | null, ended: TableData["endedHand"] | null) {
+  const game = ended?.game;
+  const alreadyDone = before?.street === "done" && before.hand === game?.hand;
+  if (!ended || !game || game.street !== "done" || alreadyDone) {
+    return;
+  }
+  const hands = game.players.flatMap((player, seat) => {
+    const userId = ended.userIds[seat];
+    if (!player.cards.length || !userId) {
+      return [];
+    }
+    return [{ userId, gameId: game.id, hand: { ...handRecord(game, seat), table: "friends" as const } }];
+  });
+  await saveHands(hands).catch((error) => console.error("could not save a friend-table hand", error));
 }
 
 export async function createTable(userId: string, name: unknown, stack: unknown, bb: unknown) {

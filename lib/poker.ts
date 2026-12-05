@@ -19,6 +19,20 @@ export type Player = {
   sittingOut?: boolean; // away from the table: dealt out of every hand until they come back
 };
 
+/**
+ * One chip-moving step of a hand, kept so the hand can be replayed: a blind, or a player's action. `added` is the
+ * chips put in by this step, `to` the player's total bet this street after it. Seats follow players who join or leave.
+ */
+export type HandAction = {
+  seat: number;
+  street: Exclude<Street, "done">;
+  type: "small blind" | "big blind" | "fold" | "check" | "call" | "bet" | "raise";
+  added: number;
+  to: number;
+  allIn: boolean;
+  reason?: string; // why the player made this move, when an AI seat said (shown in the replay)
+};
+
 export type Winner = { seat: number; amount: number; hand: string; cards: Card[] }; // cards = best five at showdown, [] when everyone else folded
 
 export type Game = {
@@ -35,6 +49,7 @@ export type Game = {
   bb: number;
   hand: number;
   history: string[];
+  actions?: HandAction[]; // this hand's blinds and actions, in order (missing in games saved before replays existed)
   winners: Winner[];
   swept: { street: Street; seat: number; amount: number }[]; // bets last collected into the pot (drives the chip animation)
 };
@@ -269,6 +284,7 @@ export function startHand(previous: Game): Game {
   game.deck = shuffledDeck();
   game.board = [];
   game.history = [];
+  game.actions = [];
   game.winners = [];
   game.swept = [];
   game.hand += 1;
@@ -284,8 +300,10 @@ export function startHand(previous: Game): Game {
   }
 
   const postBlind = (seat: number, amount: number, blind: "small" | "big") => {
-    const posted = putChipsIn(game.players[seat], amount);
-    game.history.push(`preflop: ${game.players[seat].name} posts ${blind} blind ${posted}`);
+    const player = game.players[seat];
+    const posted = putChipsIn(player, amount);
+    game.history.push(`preflop: ${player.name} posts ${blind} blind ${posted}`);
+    game.actions!.push({ seat, street: "preflop", type: `${blind} blind`, added: posted, to: player.bet, allIn: player.allIn });
   };
   const smallBlindSeat = seated === 2 ? game.dealer : nextSeat(game, game.dealer, isInHand); // heads-up: the dealer posts the small blind
   const bigBlindSeat = nextSeat(game, smallBlindSeat, isInHand);
@@ -308,6 +326,7 @@ export function addPlayer(previous: Game, name: string, stack: number, seat: num
   game.turn = movedSeat(game.turn); // -1 (nobody to act) stays -1
   game.winners = game.winners.map((winner) => ({ ...winner, seat: movedSeat(winner.seat) }));
   game.swept = game.swept.map((bet) => ({ ...bet, seat: movedSeat(bet.seat) }));
+  game.actions = game.actions?.map((step) => ({ ...step, seat: movedSeat(step.seat) }));
   return game;
 }
 
@@ -329,6 +348,7 @@ export function removePlayer(previous: Game, seat: number): Game {
   game.turn = -1;
   game.winners = game.winners.filter((winner) => winner.seat !== seat).map((winner) => ({ ...winner, seat: movedSeat(winner.seat) }));
   game.swept = game.swept.filter((bet) => bet.seat !== seat).map((bet) => ({ ...bet, seat: movedSeat(bet.seat) }));
+  game.actions = game.actions?.filter((step) => step.seat !== seat).map((step) => ({ ...step, seat: movedSeat(step.seat) }));
   return game;
 }
 
@@ -434,6 +454,9 @@ export function act(previous: Game, action: Action): Game {
   }[action.type];
   const allInNote = player.allIn ? " (all-in)" : "";
   game.history.push(`${game.street}: ${player.name} ${description}${allInNote}`);
+  const actionType = action.type === "raise" && isOpeningBet ? "bet" : action.type;
+  const street = game.street as HandAction["street"]; // a hand being played is never "done"
+  game.actions?.push({ seat: game.turn, street, type: actionType, added: player.bet - playerBetBefore, to: player.bet, allIn: player.allIn });
   return advance(game);
 }
 
@@ -669,25 +692,42 @@ export function houseBot(game: Game): Action {
 
 // ---- hand history ----
 
+/** A player in a saved hand. Fields after `stack` are missing from hands saved before replays and stats existed. */
+export type HandPlayer = {
+  name: string;
+  cards: Card[]; // only when shown at showdown, or your own
+  delta: number; // chips won minus chips put in
+  stack: number; // after the hand
+  seat?: number; // seat at the table, as HandAction.seat counts them
+  you?: boolean; // the account that saved the hand sat here
+  model?: string; // a bot's model id (bot matches only)
+};
+
 export type HandRecord = {
   number: number;
   board: Card[];
   history: string[];
-  players: { name: string; cards: Card[]; delta: number; stack: number }[]; // cards only when shown at showdown, or your own
+  players: HandPlayer[];
   winners: { name: string; amount: number; hand: string; cards: Card[] }[];
+  dealer?: number; // seat with the button
+  sb?: number;
+  bb?: number;
+  actions?: HandAction[];
+  table?: "bots" | "friends"; // which kind of game it came from (missing = a bot match)
 };
 
 /** What a finished hand looked like at the table; never the rest of the deck or cards nobody showed. */
 export function handRecord(game: Game, ownSeat: number): HandRecord {
   const wonBySeat = new Map(game.winners.map((winner) => [winner.seat, winner.amount]));
   const showdown = countInHand(game) > 1;
-  const players = game.players.flatMap((player, seat) => {
+  const players = game.players.flatMap((player, seat): HandPlayer[] => {
     if (!player.cards.length) {
       return []; // sat this hand out
     }
-    const shown = (showdown && isInHand(player)) || seat === ownSeat;
+    const you = seat === ownSeat;
+    const shown = (showdown && isInHand(player)) || you;
     const delta = (wonBySeat.get(seat) ?? 0) - player.committed;
-    return [{ name: player.name, cards: shown ? player.cards : [], delta, stack: player.stack }];
+    return [{ name: player.name, cards: shown ? player.cards : [], delta, stack: player.stack, seat, ...(you && { you }) }];
   });
   return {
     number: game.hand,
@@ -700,5 +740,9 @@ export function handRecord(game: Game, ownSeat: number): HandRecord {
       hand: winner.hand,
       cards: winner.cards,
     })),
+    dealer: game.dealer,
+    sb: game.sb,
+    bb: game.bb,
+    ...(game.actions && { actions: game.actions }),
   };
 }

@@ -28,17 +28,18 @@ model ApiKey {
   @@map("api_keys")
 }
 
-/// One finished hand, as the table saw it (board, actions, winners, shown cards). Never the remaining deck.
+/// One finished hand, as one account's seat saw it (board, actions, winners, shown cards). Never the remaining deck.
+/// A friend-table hand is saved once per account that played it, each copy showing only that player's own cards.
 model Hand {
   id        Int      @id @default(autoincrement())
-  userId    String   @map("user_id") // whose bot match it was; each account sees only its own history
+  userId    String   @map("user_id") // whose history it is; each account sees only its own
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   gameId    String   @map("game_id")
   number    Int
   data      Json
   createdAt DateTime @default(now()) @map("created_at")
 
-  @@unique([gameId, number])
+  @@unique([userId, gameId, number])
   @@index([userId, createdAt])
   @@map("hands")
 }

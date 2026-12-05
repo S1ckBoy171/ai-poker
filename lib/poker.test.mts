@@ -516,10 +516,12 @@ describe("what each seat sees", () => {
     assert.deepEqual(record.board, ["Ah", "Kh", "Qh", "Jh", "Th"]);
     assert.deepEqual(record.history, game.history);
     assert.deepEqual(record.players, [
-      { name: "A", cards: ["2c", "3d"], delta: 5, stack: 1005 },
-      { name: "B", cards: ["4c", "5d"], delta: -11, stack: 989 },
-      { name: "C", cards: ["2d", "3c"], delta: 6, stack: 1006 },
+      { name: "A", cards: ["2c", "3d"], delta: 5, stack: 1005, seat: 0 },
+      { name: "B", cards: ["4c", "5d"], delta: -11, stack: 989, seat: 1, you: true },
+      { name: "C", cards: ["2d", "3c"], delta: 6, stack: 1006, seat: 2 },
     ]);
+    assert.deepEqual([record.dealer, record.sb, record.bb], [game.dealer, 11, 22]);
+    assert.deepEqual(record.actions, game.actions);
     assert.deepEqual(
       record.winners.map((w) => [w.name, w.amount, w.hand]),
       [

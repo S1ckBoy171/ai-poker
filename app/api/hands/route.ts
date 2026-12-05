@@ -1,4 +1,4 @@
-import { saveHand } from "@/lib/db";
+import { saveHands } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
 import type { HandRecord } from "@/lib/poker";
 
@@ -33,6 +33,6 @@ export async function POST(req: Request) {
   if (!validGameId || !validNumber || !validLists) {
     return badRequest();
   }
-  await saveHand(userId, gameId, hand as HandRecord);
+  await saveHands([{ userId, gameId, hand: { ...(hand as HandRecord), table: "bots" } }]);
   return Response.json({ ok: true });
 }
