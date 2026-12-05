@@ -11,7 +11,7 @@ import { BrandName, Card, DIMS, Icon, SpadeBadge, netColor, type IconName } from
 
 /** A running turn clock, drawn as a shrinking bar under that seat's name. */
 export type Timer = { id: string; seat: number; limitMs: number; elapsedMs: number };
-export type LogEntry = { id: number; text: string; say?: string; kind?: "hand" | "error" };
+export type LogEntry = { id: number; text: string; say?: string; kind?: "hand" | "error" | "spend" };
 
 const POT: Point = { x: 50, y: 39 }; // where the pot pill sits
 const BOARD_DELAY = [0, 110, 220, 0, 0]; // flop cards land one after another
@@ -783,6 +783,7 @@ export function StatsPanel({ game, labels }: { game: Game; labels: string[] }) {
 const ENTRY_STYLES = {
   hand: "mt-3 font-display tracking-wider text-gold",
   error: "py-0.5 text-red-300",
+  spend: "py-0.5 text-xs text-cream/55",
   line: "py-0.5 text-cream/90",
 };
 
@@ -792,10 +793,11 @@ type LogPanelProps = {
   onToggle: () => void;
   hidden?: boolean; // hidden on phones (your action bar needs the room)
   yourTurn?: { key: string; text: string };
+  spend?: string; // what AI turns have cost so far, shown on the button ("~$0.12")
 };
 
 /** "Table talk": the running log, newest at the bottom, and screen-reader announcements of each new line. */
-export function LogPanel({ entries, open, onToggle, hidden, yourTurn }: LogPanelProps) {
+export function LogPanel({ entries, open, onToggle, hidden, yourTurn, spend }: LogPanelProps) {
   return (
     <>
       <aside className={`fixed bottom-3 left-3 z-30 w-[min(22rem,calc(100vw-1.5rem))] sm:bottom-5 sm:left-6 ${hidden ? "hidden sm:block" : ""}`}>
@@ -818,6 +820,11 @@ export function LogPanel({ entries, open, onToggle, hidden, yourTurn }: LogPanel
           aria-expanded={open}
         >
           <Icon name="list" className="h-5 w-5" /> Table talk
+          {spend && (
+            <span className="text-xs text-cream/60" title="Estimated AI spend this match">
+              · AI {spend}
+            </span>
+          )}
         </button>
       </aside>
       {/* screen readers hear each action as it happens, and when it's their turn */}

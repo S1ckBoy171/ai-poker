@@ -7,6 +7,7 @@ import { Suspense } from "react";
 import { auth } from "@/lib/auth";
 import { recentHands } from "@/lib/db";
 import type { HandRecord } from "@/lib/poker";
+import { describeSpend, spendCost, sumSpend, type Spend } from "@/lib/usage";
 import { Card, netColor } from "../ui";
 
 export const metadata: Metadata = { title: "Hand history · Agent Hold'em" };
@@ -46,9 +47,14 @@ async function Hands() {
 
   return [...games.values()].map((hands) => {
     const firstHand = hands[hands.length - 1]; // newest first, so the game's first hand is last
+    const spends = hands.flatMap(({ hand }) => (hand.spend?.calls ? [hand.spend] : []));
+    const gameSpend = spends.length ? sumSpend(spends) : null;
     return (
       <section key={hands[0].gameId} className="mb-10">
-        <h2 className="mb-3 font-display text-lg tracking-wider text-gold">GAME · {gameStart(firstHand.at).toUpperCase()}</h2>
+        <h2 className="mb-3 flex flex-wrap items-baseline gap-x-3 font-display text-lg tracking-wider text-gold">
+          GAME · {gameStart(firstHand.at).toUpperCase()}
+          {gameSpend && <SpendNote spend={gameSpend} label="AI spend in these hands" />}
+        </h2>
         <div className="space-y-2">
           {hands.map(({ hand, at }) => (
             <HandDetails key={hand.number} hand={hand} at={at} />
@@ -57,6 +63,15 @@ async function Hands() {
       </section>
     );
   });
+}
+
+/** "AI ~$0.04", with tokens and any unpriced calls in the tooltip. */
+function SpendNote({ spend, label }: { spend: Spend; label: string }) {
+  return (
+    <span className="font-sans text-xs tracking-normal text-cream/55" title={`${label}: ${describeSpend(spend)}`}>
+      AI {spendCost(spend)}
+    </span>
+  );
 }
 
 /** One hand: board and result in the summary; who held what, their net, and the action log when opened. */
@@ -81,6 +96,7 @@ function HandDetails({ hand, at }: { hand: HandRecord; at: Date }) {
           )}
         </span>
         <span className="flex-1 text-sm">{result}</span>
+        {hand.spend?.calls ? <SpendNote spend={hand.spend} label="AI spend this hand" /> : null}
         <span className="text-xs text-cream/50">{at.toLocaleTimeString("en", { timeStyle: "short" })}</span>
       </summary>
       <div className="grid gap-5 border-t border-gold/15 px-4 py-4 md:grid-cols-[1fr_1.3fr]">

@@ -20,6 +20,8 @@ import {
   type Game,
 } from "@/lib/poker";
 import { play } from "@/lib/sound";
+import { NO_SPEND, addSpend, describeSpend, spendCost, type Spend, type Usage } from "@/lib/usage";
+import type { AgentTurnResponse } from "../api/agent/route";
 import type { SettingsResponse } from "../api/settings/route";
 import { SettingsModal, type KeyEdits } from "../settings";
 import {
@@ -39,9 +41,12 @@ import {
 import { Icon } from "../ui";
 
 type Entry = LogEntry & { hand: number; seat?: number };
-type Decision = AgentReply & { error?: string };
+type Decision = AgentReply & { error?: string; usage?: Usage };
 /** Who just acted, and what came with it, for the table log. */
 type TurnNote = { seat?: number; say?: string; error?: string };
+/** What AI turns have cost: in the hand being played, and in the whole match. */
+type MatchSpend = { hand: Spend; match: Spend };
+const NO_MATCH_SPEND: MatchSpend = { hand: NO_SPEND, match: NO_SPEND };
 
 const IDLE_MS = 5 * 60_000; // while you play: no clicks/keys for this long = you're away, stop paying for AI turns
 const WATCH_HANDS = 100; // an AI vs AI match stops after this many hands, until you choose to keep watching
@@ -79,7 +84,7 @@ const freshGame = (config: Config) => startHand(newGame(seatNames(config), confi
 const isGameOver = (game: Game, config: Config) => game.street === "done" && !config.rebuy && playersWithChips(game) < 2;
 
 /** The match in progress, kept in this browser per account, so a reload or a reopened tab carries on with it. */
-type SavedMatch = { shape: string; game: Game; log: Entry[] };
+type SavedMatch = { shape: string; game: Game; log: Entry[]; spend?: MatchSpend };
 const savedMatchKey = (userId: string) => `agent-holdem-match:${userId}`;
 
 function readSavedMatch(userId: string, config: Config): SavedMatch | null {
@@ -149,7 +154,7 @@ function appendToLog(log: Entry[], previous: Game | null, next: Game, turn: Turn
 /** Ask the seat's AI for its move; if that fails, the house bot moves for it (unless the request was cancelled). */
 async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   try {
-    const { text } = await fetchJson<{ text: string }>("/api/agent", {
+    const { text, usage } = await fetchJson<AgentTurnResponse>("/api/agent", {
       method: "POST",
       signal: AbortSignal.any([signal, AbortSignal.timeout(AI_CALL_MS + AI_REPLY_GRACE_MS)]),
       headers: { "Content-Type": "application/json" },
@@ -157,9 +162,11 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
     });
     const reply = parseReply(text);
     if (!reply) {
-      throw new Error(`unreadable reply "${String(text).slice(0, 60)}"`);
+      // the call was still paid for, so its usage stays with the house bot's move
+      const name = game.players[game.turn].name;
+      return { action: houseBot(game), usage, error: `${name}: unreadable reply "${String(text).slice(0, 60)}" - house bot is playing for them.` };
     }
-    return reply;
+    return { ...reply, usage };
   } catch (e) {
     if (signal.aborted) {
       throw e;
@@ -169,12 +176,13 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   }
 }
 
-function saveFinishedHand(game: Game, config: Config) {
+function saveFinishedHand(game: Game, config: Config, spend: Spend) {
+  const hand = { ...handRecord(game, config.playing ? 0 : -1), spend };
   fetch("/api/hands", {
     method: "POST",
     keepalive: true,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ gameId: game.id, hand: handRecord(game, config.playing ? 0 : -1) }),
+    body: JSON.stringify({ gameId: game.id, hand }),
   }).catch(() => {}); // history is best-effort; the game goes on
 }
 
@@ -188,6 +196,7 @@ export default function PlayPage() {
   const [turnAt, setTurnAt] = useState(0); // when the current turn started
   const [now, setNow] = useState(0);
   const [log, setLog] = useState<Entry[]>([]);
+  const [spend, setSpend] = useState<MatchSpend>(NO_MATCH_SPEND);
   const [paused, setPaused] = useState<string | null>(null); // why the game is paused ("" = by hand), null = running
   const [watchFrom, setWatchFrom] = useState(0); // an AI vs AI match: the first hand of this stretch of watching
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -197,14 +206,29 @@ export default function PlayPage() {
   const [loadError, setLoadError] = useState("");
   const lastActive = useRef(0);
 
-  /** Every game change goes through here: table log, turn clock, and saving finished hands. */
-  const commit = (previous: Game | null, next: Game, turn: TurnNote = {}) => {
+  /** Every game change goes through here: table log, turn clock, AI spend, and saving finished hands. */
+  const commit = (previous: Game | null, next: Game, turn: TurnNote = {}, usage?: Usage) => {
     setGame(next);
     setTurnAt(Date.now());
-    setLog((current) => appendToLog(current, previous, next, turn));
-    const handJustFinished = previous !== null && previous.hand === next.hand && previous.street !== "done" && next.street === "done";
+    const newHand = !previous || previous.hand !== next.hand;
+    let handSpend = newHand ? NO_SPEND : spend.hand;
+    let matchSpend = previous ? spend.match : NO_SPEND;
+    if (usage) {
+      handSpend = addSpend(handSpend, usage);
+      matchSpend = addSpend(matchSpend, usage);
+    }
+    setSpend({ hand: handSpend, match: matchSpend });
+    const handJustFinished = previous !== null && !newHand && previous.street !== "done" && next.street === "done";
+    setLog((current) => {
+      const log = appendToLog(current, previous, next, turn);
+      if (!handJustFinished || !handSpend.calls) {
+        return log;
+      }
+      const id = (log.at(-1)?.id ?? 0) + 1;
+      return [...log, { id, hand: next.hand, text: `AI spend this hand: ${describeSpend(handSpend)}`, kind: "spend" as const }].slice(-LOG_LIMIT);
+    });
     if (cfg && handJustFinished) {
-      saveFinishedHand(next, cfg);
+      saveFinishedHand(next, cfg, handSpend);
     }
   };
   const restart = (config: Config) => {
@@ -250,6 +274,7 @@ export default function PlayPage() {
         setWatchFrom(saved.game.hand);
         setGame(saved.game);
         setLog(saved.log);
+        setSpend(saved.spend ?? NO_MATCH_SPEND);
         setTurnAt(Date.now()); // whoever is to act gets a fresh clock
       })
       .catch((e) => setLoadError(`Could not load settings: ${e.message}`));
@@ -258,9 +283,9 @@ export default function PlayPage() {
   // Keep the match in this browser after every change, so a reload or a reopened tab resumes it.
   useEffect(() => {
     if (userId && cfg && game) {
-      writeSavedMatch(userId, { shape: tableShape(cfg), game, log });
+      writeSavedMatch(userId, { shape: tableShape(cfg), game, log, spend });
     }
-  }, [userId, cfg, game, log]);
+  }, [userId, cfg, game, log, spend]);
 
   // Seated at a match, you leave with the Stand button only.
   useLeaveGuard(!!game && !standing, () => setStanding(true));
@@ -317,7 +342,7 @@ export default function PlayPage() {
           return;
         }
         const turn = { seat: game.turn, say: decision.say, error: decision.error };
-        commitFromEffect(game, act(game, legalize(game, decision.action)), turn);
+        commitFromEffect(game, act(game, legalize(game, decision.action)), turn, decision.usage);
       })
       .catch(() => {}); // aborted: settings changed, paused, or unmounted
     return () => request.abort();
@@ -421,6 +446,7 @@ export default function PlayPage() {
         status={
           <>
             Hand #{game.hand} · Blinds {game.sb}/{game.bb}
+            {spend.match.calls > 0 && <span title={`AI spend this match: ${describeSpend(spend.match)}`}> · AI {spendCost(spend.match)}</span>}
           </>
         }
       >
@@ -479,7 +505,14 @@ export default function PlayPage() {
       )}
 
       {showStats && <StatsPanel game={game} labels={labels} />}
-      <LogPanel entries={log} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
+      <LogPanel
+        entries={log}
+        open={showLog}
+        onToggle={() => setShowLog(!showLog)}
+        hidden={myTurn}
+        yourTurn={yourTurnLine(game, me)}
+        spend={spend.match.calls > 0 ? spendCost(spend.match) : undefined}
+      />
 
       {gameOver && (
         <div className="anim-fade fixed inset-0 z-40 grid place-items-center bg-black/60 p-4">

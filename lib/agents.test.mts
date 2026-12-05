@@ -1,7 +1,7 @@
 // Run: npm test
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { askAgent, askModel, errorStatus, isKeyRejected, isRefusal, isRetryable, type AgentCall, type ModelRequest } from "./agents.ts";
+import { askAgent, askModel, callModel, errorStatus, isKeyRejected, isRefusal, isRetryable, type AgentCall, type ModelRequest } from "./agents.ts";
 
 // No real provider is called: fetch is replaced, and each test answers the way that provider would.
 type SentRequest = { url: string; body: Record<string, unknown> };
@@ -118,6 +118,24 @@ describe("provider failures", () => {
   });
 });
 
+describe("token usage", () => {
+  test("each provider's usage is read from its own fields", async () => {
+    answerWith(200, { ...CLAUDE_REPLY, usage: { input_tokens: 1200, output_tokens: 80, cache_read_input_tokens: 300 } });
+    assert.deepEqual((await callModel(request("anthropic"))).usage, { inputTokens: 1500, outputTokens: 80 });
+
+    answerWith(200, { ...OPENAI_REPLY, usage: { input_tokens: 900, output_tokens: 40 } });
+    assert.deepEqual((await callModel(request("openai"))).usage, { inputTokens: 900, outputTokens: 40 });
+
+    answerWith(200, { ...OPENROUTER_REPLY, usage: { prompt_tokens: 700, completion_tokens: 30, cost: 0.0021 } });
+    assert.deepEqual((await callModel(request("openrouter"))).usage, { inputTokens: 700, outputTokens: 30, reportedCost: 0.0021 });
+  });
+
+  test("a reply without usage counts as zero tokens", async () => {
+    answerWith(200, OPENROUTER_REPLY);
+    assert.deepEqual((await callModel(request("openrouter"))).usage, { inputTokens: 0, outputTokens: 0 });
+  });
+});
+
 describe("a Bots-table turn", () => {
   /** Answer each request in turn with the next of these [status, reply] pairs. */
   function answerInTurn(...answers: [number, unknown][]) {
@@ -149,7 +167,7 @@ describe("a Bots-table turn", () => {
 
   test("a busy provider is asked once more", async () => {
     answerInTurn([429, { error: { message: "slow down" } }], [200, OPENAI_REPLY]);
-    assert.equal(await askAgent(turn()), '{"action":"call"}');
+    assert.equal((await askAgent(turn())).text, '{"action":"call"}');
     assert.equal(sent.length, 2);
   });
 
