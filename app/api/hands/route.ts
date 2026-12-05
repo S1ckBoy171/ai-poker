@@ -1,4 +1,4 @@
-import { saveHand } from "@/lib/db";
+import { saveHands } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
 import type { HandRecord } from "@/lib/poker";
 import { isSpend } from "@/lib/usage";
@@ -35,10 +35,10 @@ export async function POST(req: Request) {
   if (!validGameId || !validNumber || !validLists || !validReasons) {
     return badRequest();
   }
-  const record = { ...hand } as HandRecord;
+  const record = { ...hand, table: "bots" } as HandRecord;
   if (!isSpend(record.spend)) {
     delete record.spend; // a malformed spend is dropped, not the hand
   }
-  await saveHand(userId, gameId, record);
+  await saveHands([{ userId, gameId, hand: record }]);
   return Response.json({ ok: true });
 }

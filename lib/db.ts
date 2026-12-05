@@ -96,13 +96,11 @@ export async function saveSettings(userId: string, config: Config | undefined, k
   await prisma.$transaction([...configWrites, ...keyWrites]);
 }
 
-/** Store a finished hand once; a repeat save of the same game + hand number is ignored. */
-export async function saveHand(userId: string, gameId: string, hand: HandRecord) {
-  const data = hand as unknown as Prisma.InputJsonObject;
-  await prisma.hand.upsert({
-    where: { gameId_number: { gameId, number: hand.number } },
-    create: { userId, gameId, number: hand.number, data },
-    update: {},
+/** Store finished hands, each in one account's history; a repeat save of the same account + game + hand number is ignored. */
+export async function saveHands(hands: { userId: string; gameId: string; hand: HandRecord }[]) {
+  await prisma.hand.createMany({
+    data: hands.map(({ userId, gameId, hand }) => ({ userId, gameId, number: hand.number, data: hand as unknown as Prisma.InputJsonObject })),
+    skipDuplicates: true,
   });
 }
 

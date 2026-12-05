@@ -566,6 +566,10 @@ describe("hand history", () => {
     assert.equal(page.status, 200);
     assert(page.text.includes(player), "owner sees the hand");
     assert(!(await request("/history", { cookie: other })).text.includes(player), "other accounts don't");
+
+    const sameGameOtherAccount = await request("/api/hands", { cookie: other, body });
+    assert.equal(sameGameOtherAccount.status, 200);
+    assert((await request("/history", { cookie: other })).text.includes(player), "each account keeps its own copy of a hand");
   });
 
   test("the AIs' reasons are saved with the hand and shown under their moves", async () => {
@@ -770,6 +774,13 @@ describe("friend tables", () => {
     );
     const benAtShowdown = (await readTable(code, ben)).body.game;
     assert(benAtShowdown?.players.every((player) => player.cards.every(Boolean)), "showdown cards are face up for everyone");
+    for (const [cookie, name] of [
+      [ana, "Ana"],
+      [ben, "Ben"],
+    ]) {
+      const history = await request("/history", { cookie });
+      assert(history.text.includes("FRIEND TABLE"), `the hand is in ${name}'s history`);
+    }
 
     await sleep(5_500);
     const next = (await readTable(code, ben)).body.game;

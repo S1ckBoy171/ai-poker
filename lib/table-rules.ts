@@ -22,6 +22,9 @@ export type TableData = {
   seats: Seat[]; // index = seat, clockwise round the table; seat 0 is the host (see hostSeat)
   game: Game | null; // null until the host deals
   turnAt: number; // when the current turn started, or the last hand ended (epoch ms)
+  // Never stored: the hand that just ended, and who sat in each seat, kept from before anyone who stood up leaves so
+  // it can be saved to everyone's history as played (lib/tables.ts takes it off before the write).
+  endedHand?: { game: Game; userIds: string[] };
   chat?: ChatLine[]; // table chat and recent reactions, oldest first (see lib/table-chat.ts); missing on older tables
 };
 
@@ -74,6 +77,9 @@ export function playForAbsentPlayers(table: TableData, now: number): boolean {
     const leaver = table.seats.findIndex((seat) => seat.leaving);
     if (leaver < 0) {
       return changed;
+    }
+    if (game && !table.endedHand) {
+      table.endedHand = { game, userIds: table.seats.map((seat) => seat.userId) };
     }
     table.seats.splice(leaver, 1);
     if (table.game) {

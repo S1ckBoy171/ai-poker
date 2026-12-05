@@ -239,6 +239,11 @@ const hideLiveReasons = (log: Entry[], game: Game): Entry[] =>
 
 function saveFinishedHand(game: Game, config: Config, reasons: MoveReason[], spend: Spend) {
   const hand = { ...handRecord(game, config.playing ? 0 : -1, reasons), spend };
+  // Each bot's model, for the per-model stats on the history page.
+  hand.players = hand.players.map((player) => {
+    const seat = player.seat ?? -1;
+    return isHuman(config, seat) || !config.agents[seat] ? player : { ...player, model: config.agents[seat].model };
+  });
   fetch("/api/hands", {
     method: "POST",
     keepalive: true,
