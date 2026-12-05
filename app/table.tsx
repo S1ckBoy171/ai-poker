@@ -145,6 +145,7 @@ type TableViewProps = {
   me: number;
   labels: string[];
   colors: string[];
+  avatars?: string[]; // an emoji per seat (friend tables); initials where missing or ""
   reveal?: boolean;
   thinking?: { seat: number; secs?: number };
   timer?: Timer | null;
@@ -154,7 +155,7 @@ type TableViewProps = {
 };
 
 /** Felt, board, pot, chips in motion, dealer button and seats. Seat `me` is drawn at the bottom (-1 = just watching). */
-export function TableView({ game, me, labels, colors, reveal, thinking, timer, bubbles, paused, onResume }: TableViewProps) {
+export function TableView({ game, me, labels, colors, avatars, reveal, thinking, timer, bubbles, paused, onResume }: TableViewProps) {
   const seatCount = game.players.length;
   const shape = useTableShape();
   /** Where something for `seat` sits, `radius` of the way out from the center, turned `rotation` past the seat. */
@@ -302,6 +303,7 @@ export function TableView({ game, me, labels, colors, reveal, thinking, timer, b
             key={seat}
             player={player}
             label={labels[seat]}
+            avatar={avatars?.[seat]}
             human={seat === me}
             color={colors[seat]}
             thinking={thinking?.seat === seat && paused == null ? thinkingText : undefined}
@@ -486,6 +488,7 @@ function RobotHands({ flicks, style }: { flicks: number; style: CSSProperties })
 type SeatProps = {
   player: Player;
   label: string;
+  avatar?: string; // an emoji, shown instead of the initials
   human: boolean; // your own seat: bigger cards, drawn differently
   color: string;
   thinking?: string; // badge text while this seat is deciding
@@ -500,7 +503,7 @@ type SeatProps = {
   style: CSSProperties;
 };
 
-function Seat({ player, label, human, color, thinking, won, bubble, faceUp, winningCards, hand, dealDelay, timer, badgeSide, style }: SeatProps) {
+function Seat({ player, label, avatar, human, color, thinking, won, bubble, faceUp, winningCards, hand, dealDelay, timer, badgeSide, style }: SeatProps) {
   const sittingOut = !player.cards.length;
   const faded = (player.folded && !won) || sittingOut;
   const badge = thinking ?? (player.sittingOut ? "Away" : player.last);
@@ -538,7 +541,7 @@ function Seat({ player, label, human, color, thinking, won, bubble, faceUp, winn
           className={`${won ? "winner" : "avatar"} grid h-12 w-12 place-items-center rounded-full font-display text-lg text-white sm:h-16 sm:w-16 sm:text-2xl`}
           style={{ background: `radial-gradient(circle at 35% 30%, ${color}, #1a0508 125%)` }}
         >
-          {label.slice(0, 2).toUpperCase()}
+          {avatar || label.slice(0, 2).toUpperCase()}
         </div>
         {badge && (
           <span

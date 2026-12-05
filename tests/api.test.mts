@@ -95,6 +95,14 @@ async function newSession(name = "Tester"): Promise<string> {
   return reply.cookie;
 }
 
+/** A new guest (no account), signed in; returns its session cookie. */
+async function newGuest(): Promise<string> {
+  const reply = await request<AuthBody>("/api/auth/sign-in/anonymous", { body: {} });
+  assert.equal(reply.status, 200, reply.text);
+  assert.match(reply.cookie, /session_token/);
+  return reply.cookie;
+}
+
 before(async () => {
   try {
     await fetch(`${BASE_URL}/login`);
@@ -819,5 +827,98 @@ describe("friend tables", () => {
       assert.equal(reply.status, 404, code);
       assert.equal(reply.body.error, "No table with that code.");
     }
+  });
+});
+
+describe("guests", () => {
+  type Acted = ErrorBody & { view: TableView };
+  const GUESTS_CANNOT = "Guests can only join and play at friend tables. Create an account or sign in for everything else.";
+  let host = "";
+
+  const newTable = async () => (await request<ErrorBody & { code: string }>("/api/tables", { cookie: host, body: { name: "Host" } })).body.code;
+  const readTable = (code: string, by: string) => request<TableView & ErrorBody>(`/api/tables/${code}`, { cookie: by });
+  const join = (code: string, by: string, name: string, avatar?: string) =>
+    request<Acted>(`/api/tables/${code}`, { cookie: by, body: { op: "join", name, avatar } });
+
+  before(async () => {
+    host = await newSession("Host");
+  });
+
+  test("a guest joins a friend table with a name and an avatar, and finds the seat again", async () => {
+    const code = await newTable();
+    const guest = await newGuest();
+    const joined = await join(code, guest, "Cleo", "🐸");
+    assert.equal(joined.status, 200, joined.text);
+    assert.deepEqual(joined.body.view.names, ["Host", "Cleo"]);
+    assert.equal(joined.body.view.avatars[1], "🐸");
+    assert.equal((await readTable(code, guest)).body.you, 1);
+
+    const nameless = await join(await newTable(), guest, "  ");
+    assert.equal(nameless.status, 400, "a guest has no account name to fall back on");
+  });
+
+  test("a taken name gets a number; an unknown avatar becomes the first free one", async () => {
+    const code = await newTable();
+    const view = (await join(code, await newGuest(), "Host", "<script>")).body.view;
+    assert.deepEqual(view.names, ["Host", "Host 2"]);
+    assert.notEqual(view.avatars[1], view.avatars[0]);
+    assert.notEqual(view.avatars[1], "<script>");
+  });
+
+  test("guests can only play at friend tables", async () => {
+    const guest = await newGuest();
+    const routes: [string, string][] = [
+      ["POST", "/api/tables"],
+      ["GET", "/api/settings"],
+      ["PUT", "/api/settings"],
+      ["POST", "/api/agent"],
+      ["GET", "/api/agents"],
+      ["POST", "/api/models"],
+      ["POST", "/api/models/check"],
+      ["POST", "/api/hands"],
+    ];
+    for (const [method, path] of routes) {
+      const reply = await request(path, { method, cookie: guest, body: method === "GET" ? undefined : { name: "Cleo" } });
+      assert.equal(reply.status, 403, `${method} ${path}`);
+      assert.equal(reply.body.error, GUESTS_CANNOT, `${method} ${path}`);
+    }
+    const again = await request("/api/auth/sign-in/anonymous", { cookie: guest, body: {} });
+    assert.equal(again.status, 400, "already a guest");
+  });
+
+  test("a guest who creates an account keeps their seat, and the guest is gone", async () => {
+    const code = await newTable();
+    const guest = await newGuest();
+    await join(code, guest, "Dev", "🦉");
+
+    const signedUp = await request<AuthBody>("/api/auth/sign-up/email", {
+      cookie: guest,
+      body: { name: "Dev", email: uniqueEmail(), password: "longenough" },
+      headers: CAPTCHA_HEADERS,
+    });
+    assert.equal(signedUp.status, 200, signedUp.text);
+    const account = signedUp.cookie;
+    const view = (await readTable(code, account)).body;
+    assert.equal(view.you, 1, "the new account sits in the guest's seat");
+    assert.deepEqual(view.names, ["Host", "Dev"]);
+    assert.equal(view.avatars[1], "🦉");
+    assert.equal((await request("/api/settings", { cookie: account })).status, 200, "a full account now");
+    assert.equal((await readTable(code, guest)).status, 401, "the guest session went with the guest");
+  });
+
+  test("a guest who signs in to an account already at the table gives up the guest seat", async () => {
+    const email = uniqueEmail();
+    const owner = (await signUpEmail("Eve", email, "longenough")).cookie;
+    const code = await newTable();
+    await join(code, owner, "Eve");
+    const guest = await newGuest();
+    await join(code, guest, "Eve as guest");
+    assert.deepEqual((await readTable(code, host)).body.names, ["Host", "Eve as guest", "Eve"]);
+
+    const signedIn = await request<AuthBody>("/api/auth/sign-in/email", { cookie: guest, body: { email, password: "longenough" } });
+    assert.equal(signedIn.status, 200, signedIn.text);
+    const view = (await readTable(code, signedIn.cookie)).body;
+    assert.deepEqual(view.names, ["Host", "Eve"], "one seat per account");
+    assert.equal(view.you, 1);
   });
 });

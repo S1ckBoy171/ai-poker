@@ -1,6 +1,7 @@
 // Human-only friend tables. The server owns the game; each player only ever receives their own view of it.
 import { randomBytes } from "node:crypto";
 import { prisma } from "./db";
+import { cleanAvatar, freeAvatar } from "./avatars";
 import type { Prisma } from "./generated/prisma/client";
 import { act, addPlayer, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
@@ -15,6 +16,7 @@ export type TableView = {
   you: number; // your seat, -1 if you haven't joined
   host: number; // the seat that deals the first hand
   names: string[];
+  avatars: string[]; // "" where a seat has none
   stack: number;
   bb: number;
   game: Game | null;
@@ -58,6 +60,7 @@ function tableViewFor(code: string, table: TableData, userId: string): TableView
     you,
     host: hostSeat(table, Date.now()),
     names: table.seats.map((seat) => seat.name),
+    avatars: table.seats.map((seat) => seat.avatar ?? ""),
     stack: table.stack,
     bb: table.bb,
     game: game && viewFor(game, you),
@@ -94,7 +97,7 @@ async function updateTable(code: string, change: (table: TableData) => boolean):
   return fail(409, "The table is busy, try again.");
 }
 
-export async function createTable(userId: string, name: unknown, stack: unknown, bb: unknown) {
+export async function createTable(userId: string, name: unknown, stack: unknown, bb: unknown, avatar?: unknown) {
   const host = cleanName(name) || fail(400, "Enter your name.");
   const requestedBb = Math.round(Number(bb)) || 20;
   const bigBlind = Math.min(1_000_000, Math.max(2, requestedBb));
@@ -105,7 +108,7 @@ export async function createTable(userId: string, name: unknown, stack: unknown,
   const table: TableData = {
     stack: startingStack,
     bb: bigBlind,
-    seats: [{ name: host, userId, seenAt: Date.now() }],
+    seats: [{ name: host, userId, avatar: cleanAvatar(avatar) || freeAvatar([]), seenAt: Date.now() }],
     game: null,
     turnAt: Date.now(),
   };
@@ -123,7 +126,7 @@ export async function readTable(code: string, userId: string) {
   return tableViewFor(code, table, userId);
 }
 
-export async function joinTable(code: string, userId: string, name: unknown) {
+export async function joinTable(code: string, userId: string, name: unknown, avatar?: unknown) {
   const wanted = cleanName(name) || fail(400, "Enter your name.");
   const table = await updateTable(code, (current) => {
     if (seatOf(current, userId) >= 0) {
@@ -139,8 +142,9 @@ export async function joinTable(code: string, userId: string, name: unknown) {
       seatName = `${wanted} ${suffix}`;
     }
     // Seat numbers run clockwise, the order of play, so a chair between two players means a seat number between theirs.
+    const seatAvatar = cleanAvatar(avatar) || freeAvatar(current.seats.map((seat) => seat.avatar ?? ""));
     const seat = joinSeat(current.seats.length);
-    current.seats.splice(seat, 0, { name: seatName, userId, seenAt: Date.now() });
+    current.seats.splice(seat, 0, { name: seatName, userId, avatar: seatAvatar, seenAt: Date.now() });
     if (current.game) {
       current.game = addPlayer(current.game, seatName, current.stack, seat); // plays from the next hand
     }
@@ -224,4 +228,50 @@ export async function standUp(code: string, userId: string) {
     playForAbsentPlayers(current, Date.now());
     return true;
   });
+}
+
+/** The codes of every table where this account has a seat. */
+async function tablesWithSeat(userId: string): Promise<string[]> {
+  const rows = await prisma.table.findMany({
+    where: { data: { path: ["seats"], array_contains: [{ userId }] } },
+    select: { code: true },
+  });
+  return rows.map((row) => row.code);
+}
+
+/**
+ * A guest signed up or signed in: their seats become the account's. Where the account already has its own seat at
+ * the same table (one seat per account), the guest's seat stands up instead.
+ */
+export async function moveSeats(fromUserId: string, toUserId: string) {
+  for (const code of await tablesWithSeat(fromUserId)) {
+    await updateTable(code, (current) => {
+      const seat = seatOf(current, fromUserId);
+      if (seat < 0) {
+        return false;
+      }
+      if (seatOf(current, toUserId) >= 0) {
+        current.seats[seat].leaving = true;
+        playForAbsentPlayers(current, Date.now());
+      } else {
+        current.seats[seat].userId = toUserId;
+      }
+      return true;
+    });
+  }
+}
+
+/** Stand this account up at every table it sits at (an expired guest about to be deleted). Their chips leave with them. */
+export async function standUpEverywhere(userId: string) {
+  for (const code of await tablesWithSeat(userId)) {
+    await updateTable(code, (current) => {
+      const seat = seatOf(current, userId);
+      if (seat < 0 || current.seats[seat].leaving) {
+        return false;
+      }
+      current.seats[seat].leaving = true;
+      playForAbsentPlayers(current, Date.now());
+      return true;
+    });
+  }
 }

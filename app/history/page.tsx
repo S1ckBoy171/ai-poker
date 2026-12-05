@@ -38,6 +38,9 @@ async function Hands() {
   if (!session) {
     redirect("/login?next=/history");
   }
+  if (session.user.isAnonymous) {
+    redirect("/"); // guests only play at friend tables
+  }
   const rows = await recentHands(session.user.id); // only this account's games
   if (!rows.length) {
     return <p className="text-cream/70">No hands played yet. Finished hands show up here.</p>;

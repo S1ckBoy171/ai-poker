@@ -11,6 +11,7 @@ export const SEEN_EVERY_MS = 5_000; // before the first deal, how often a player
 export type Seat = {
   name: string;
   userId: string; // the account sitting here: one seat per account, found again from any device
+  avatar?: string; // an emoji from lib/avatars.ts; tables made before avatars have none
   leaving?: boolean; // stood up mid-hand, goes when the hand ends
   missedTurns?: number; // turns in a row the clock played for them
   seenAt?: number; // their last look at the table before the first deal (epoch ms)
