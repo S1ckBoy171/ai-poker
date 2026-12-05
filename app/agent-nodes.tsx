@@ -71,7 +71,7 @@ function ModelNode({ selected }: NodeProps) {
 function OutputNode({ selected }: NodeProps) {
   return (
     <NodeCard title="OUTPUT" locked selected={selected}>
-      One legal move as strict JSON: action, amount, say. Anything else is sent back to the agent.
+      One legal move as strict JSON: action, amount, say, why. Anything else is sent back to the agent.
       <Handle type="target" position={Position.Left} />
     </NodeCard>
   );

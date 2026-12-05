@@ -244,6 +244,25 @@ describe("settings and API keys", () => {
     assert(!read.text.includes("sk-or-v1-test-key"));
   });
 
+  test("deleting your account takes your password and removes its keys and settings", async () => {
+    const email = uniqueEmail();
+    const signedUp = await signUpEmail("Leaver", email, "longenough");
+    const leaver = signedUp.cookie;
+    await putSettings(leaver, { keys: { anthropic: "sk-ant-leaver-9999" } });
+
+    const wrong = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "not-it" } });
+    assert.notEqual(wrong.status, 200, "a wrong password deletes nothing");
+    assert.deepEqual((await getSettings(leaver)).body.keys, { anthropic: "••••9999" });
+
+    const deleted = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "longenough" } });
+    assert.equal(deleted.status, 200, deleted.text);
+    assert.equal((await getSettings(leaver)).status, 401, "the session went with the account");
+
+    const again = await signUpEmail("Leaver", email, "longenough");
+    assert.equal(again.status, 200, "the address is free again");
+    assert.deepEqual((await getSettings(again.cookie)).body.keys, {}, "nothing carried over");
+  });
+
   test("settings and keys belong to one account", async () => {
     assert.deepEqual((await getSettings(ann)).body.keys, {});
     const annSaved = await putSettings(ann, { config: { seats: 9 } });
@@ -549,6 +568,14 @@ describe("hand history", () => {
     assert(!(await request("/history", { cookie: other })).text.includes(player), "other accounts don't");
   });
 
+  test("the AIs' reasons are saved with the hand and shown under their moves", async () => {
+    const why = `Pot odds ${randomInt(1e9)}`;
+    const hand = { ...handFor("Bot"), reasons: [{ line: 0, name: "Bot", why }] };
+    const saved = await request("/api/hands", { cookie: owner, body: { gameId: randomUUID(), hand } });
+    assert.equal(saved.status, 200);
+    assert((await request("/history", { cookie: owner })).text.includes(why), "the reason is on the history page");
+  });
+
   test("malformed or oversized hands are refused", async () => {
     const hand = handFor("Someone");
     const badBodies = [
@@ -558,6 +585,7 @@ describe("hand history", () => {
       { gameId: "game", hand: { ...hand, number: 0 } },
       { gameId: "game", hand: { ...hand, number: 1.5 } },
       { gameId: "game", hand: { ...hand, winners: undefined } },
+      { gameId: "game", hand: { ...hand, reasons: "because" } },
       { gameId: "game" },
     ];
     for (const body of badBodies) {
@@ -841,6 +869,27 @@ describe("friend tables", () => {
     assert.equal(player?.stack, 500);
     assert.equal(player?.rebuys, 1);
     assert.equal(player?.buyIn, 1000);
+  });
+
+  test("chat and reactions: seated players only, before and during the game", async () => {
+    const lobby = (await createTable({ name: "Ana" })).body;
+    const said = await postTable<Acted>(lobby.code, ana, { op: "chat", text: "  hi\n all  " });
+    assert.equal(said.status, 200);
+    assert.deepEqual(said.body.view.chat, [{ id: 1, name: "Ana", seat: 0, text: "hi all" }]);
+    assert.deepEqual(said.body.view.bubbles, [{ seat: 0, text: "hi all", id: 1 }]);
+
+    const outsider = await postTable<Acted>(lobby.code, visitor, { op: "chat", text: "let me in" });
+    assert.equal(outsider.status, 403);
+    assert.deepEqual((await readTable(lobby.code, visitor)).body.chat, [], "only players at the table read the chat");
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "   " })).status, 400);
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "again" })).status, 429, "too soon after the last one");
+
+    const { code } = await headsUpTable();
+    const reacted = await postTable<Acted>(code, ben, { op: "react", emoji: "🔥" });
+    assert.equal(reacted.status, 200);
+    assert.deepEqual(reacted.body.view.chat, [], "reactions are not chat lines");
+    assert.deepEqual((await readTable(code, ana)).body.bubbles, [{ seat: 1, text: "🔥", id: 1 }]);
+    assert.equal((await postTable<Acted>(code, ana, { op: "react", emoji: "<script>" })).status, 400);
   });
 
   test("unknown table codes are not found", async () => {

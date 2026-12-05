@@ -6,8 +6,8 @@ import { act, legalize, newGame, startHand, type Game } from "./poker.ts";
 import { MAX_CALLS_PER_TURN, playStrictTurn, type StrictTurnInput } from "./strict-turn.ts";
 import { briefing } from "./turn-rules.ts";
 
-const CALL = '{"action":"call","amount":null,"say":"I call"}';
-const CHECK = '{"action":"check","amount":null,"say":""}';
+const CALL = '{"action":"call","amount":null,"say":"I call","why":"Cheap to see a flop."}';
+const CHECK = '{"action":"check","amount":null,"say":"","why":""}';
 
 /** Heads-up, blinds 10/20: A to act, owing 10 (options: fold, call 10, raise to 40-1000, all-in). */
 const facingBet = (): Game => startHand(newGame(["A", "B"], 1000, 20));
@@ -63,6 +63,7 @@ describe("a strict turn", () => {
 
     assert.deepEqual(result.move, { type: "call" });
     assert.equal(result.say, "I call");
+    assert.equal(result.why, "Cheap to see a flop.");
     assert.equal(result.end, "answered");
     assert.deepEqual(result.attempts, [{ answer: CALL, verdict: "accepted" }]);
     assert.equal(requests[0].system, "You are a tight, aggressive player.");

@@ -103,14 +103,14 @@ describe("legal options", () => {
 });
 
 describe("answer format", () => {
-  test("lists only this turn's legal moves and needs all three fields, nothing else", () => {
+  test("lists only this turn's legal moves and needs all four fields, nothing else", () => {
     const schema = answerSchema(facingBet()) as {
       properties: { action: { enum: string[] } };
       required: string[];
       additionalProperties: boolean;
     };
     assert.deepEqual(schema.properties.action.enum, ["fold", "call", "raise", "all-in"]);
-    assert.deepEqual(schema.required, ["action", "amount", "say"]);
+    assert.deepEqual(schema.required, ["action", "amount", "say", "why"]);
     assert.equal(schema.additionalProperties, false);
   });
 });
@@ -118,58 +118,61 @@ describe("answer format", () => {
 describe("checking an answer", () => {
   test("accepts legal moves exactly as asked", () => {
     const options = facingBet();
-    assert.deepEqual(checkAnswer(options, answer({ action: "call", amount: null, say: "I'm in" })), {
+    assert.deepEqual(checkAnswer(options, answer({ action: "call", amount: null, say: "I'm in", why: " Getting 3 to 1. " })), {
       ok: true,
-      answer: { action: { type: "call" }, say: "I'm in" },
+      answer: { action: { type: "call" }, say: "I'm in", why: "Getting 3 to 1." },
     });
-    assert.deepEqual(checkAnswer(options, answer({ action: "raise", amount: 40, say: "" })), {
+    assert.deepEqual(checkAnswer(options, answer({ action: "raise", amount: 40, say: "", why: "" })), {
       ok: true,
-      answer: { action: { type: "raise", amount: 40 }, say: "" },
+      answer: { action: { type: "raise", amount: 40 }, say: "", why: "" },
     });
-    assert.deepEqual(checkAnswer(options, answer({ action: "raise", amount: 1000, say: "" })), {
+    assert.deepEqual(checkAnswer(options, answer({ action: "raise", amount: 1000, say: "", why: "" })), {
       ok: true,
-      answer: { action: { type: "raise", amount: 1000 }, say: "" },
+      answer: { action: { type: "raise", amount: 1000 }, say: "", why: "" },
     });
-    assert.deepEqual(checkAnswer(options, answer({ action: "all-in", amount: null, say: "" })), {
+    assert.deepEqual(checkAnswer(options, answer({ action: "all-in", amount: null, say: "", why: "" })), {
       ok: true,
-      answer: { action: { type: "raise", amount: 1000 }, say: "" },
+      answer: { action: { type: "raise", amount: 1000 }, say: "", why: "" },
     });
-    assert.deepEqual(checkAnswer(options, `  ${answer({ action: "fold", amount: null, say: "" })}\n`), {
+    assert.deepEqual(checkAnswer(options, `  ${answer({ action: "fold", amount: null, say: "", why: "" })}\n`), {
       ok: true,
-      answer: { action: { type: "fold" }, say: "" },
+      answer: { action: { type: "fold" }, say: "", why: "" },
     });
   });
 
   test("rejects amounts out of range instead of clamping them", () => {
     const shortStack = turnOptions(shortStackFacingRaise());
-    expectRejected(shortStack, answer({ action: "raise", amount: 20000, say: "" }), '"raise" is not one of your options');
+    expectRejected(shortStack, answer({ action: "raise", amount: 20000, say: "", why: "" }), '"raise" is not one of your options');
     const options = facingBet();
-    expectRejected(options, answer({ action: "raise", amount: 20000, say: "" }), "between 40 and 1000");
-    expectRejected(options, answer({ action: "raise", amount: 30, say: "" }), "between 40 and 1000");
-    expectRejected(options, answer({ action: "raise", amount: -5, say: "" }), "between 40 and 1000");
-    expectRejected(options, answer({ action: "raise", amount: 40.5, say: "" }), "whole number");
-    expectRejected(options, answer({ action: "raise", amount: null, say: "" }), 'needs "amount"');
-    expectRejected(options, answer({ action: "raise", amount: "40", say: "" }), 'needs "amount"');
+    expectRejected(options, answer({ action: "raise", amount: 20000, say: "", why: "" }), "between 40 and 1000");
+    expectRejected(options, answer({ action: "raise", amount: 30, say: "", why: "" }), "between 40 and 1000");
+    expectRejected(options, answer({ action: "raise", amount: -5, say: "", why: "" }), "between 40 and 1000");
+    expectRejected(options, answer({ action: "raise", amount: 40.5, say: "", why: "" }), "whole number");
+    expectRejected(options, answer({ action: "raise", amount: null, say: "", why: "" }), 'needs "amount"');
+    expectRejected(options, answer({ action: "raise", amount: "40", say: "", why: "" }), 'needs "amount"');
   });
 
   test("rejects moves that aren't legal right now", () => {
     const options = facingBet();
-    expectRejected(options, answer({ action: "check", amount: null, say: "" }), "you owe 10");
-    expectRejected(options, answer({ action: "bet", amount: 40, say: "" }), "raise instead");
-    expectRejected(options, answer({ action: "shove", amount: null, say: "" }), '"shove" is not one of your options');
+    expectRejected(options, answer({ action: "check", amount: null, say: "", why: "" }), "you owe 10");
+    expectRejected(options, answer({ action: "bet", amount: 40, say: "", why: "" }), "raise instead");
+    expectRejected(options, answer({ action: "shove", amount: null, say: "", why: "" }), '"shove" is not one of your options');
     const flop = turnOptions(play(headsUp(), { type: "call" }, { type: "check" }));
-    expectRejected(flop, answer({ action: "fold", amount: null, say: "" }), "checking is free");
-    expectRejected(flop, answer({ action: "raise", amount: 40, say: "" }), "bet instead");
+    expectRejected(flop, answer({ action: "fold", amount: null, say: "", why: "" }), "checking is free");
+    expectRejected(flop, answer({ action: "raise", amount: 40, say: "", why: "" }), "bet instead");
   });
 
   test("rejects answers that break the format", () => {
     const options = facingBet();
-    expectRejected(options, answer({ action: "call", amount: 10, say: "" }), '"amount" must be null when you call');
-    expectRejected(options, answer({ action: "call", amount: null, say: "", reasoning: "x" }), '"reasoning"');
+    expectRejected(options, answer({ action: "call", amount: 10, say: "", why: "" }), '"amount" must be null when you call');
+    expectRejected(options, answer({ action: "call", amount: null, say: "", why: "", reasoning: "x" }), '"reasoning"');
     expectRejected(options, answer({ action: "call", amount: null }), 'missing "say"');
-    expectRejected(options, answer({ action: "call", amount: null, say: 7 }), '"say" must be a string');
-    expectRejected(options, answer({ action: "call", amount: null, say: "x".repeat(121) }), "at most 120 characters");
-    expectRejected(options, `Sure! ${answer({ action: "call", amount: null, say: "" })}`, "only the JSON object");
+    expectRejected(options, answer({ action: "call", amount: null, say: 7, why: "" }), '"say" must be a string');
+    expectRejected(options, answer({ action: "call", amount: null, say: "x".repeat(121), why: "" }), "at most 120 characters");
+    expectRejected(options, `Sure! ${answer({ action: "call", amount: null, say: "", why: "" })}`, "only the JSON object");
+    expectRejected(options, answer({ action: "call", amount: null, say: "" }), 'missing "why"');
+    expectRejected(options, answer({ action: "call", amount: null, say: "", why: null }), '"why" must be a string');
+    expectRejected(options, answer({ action: "call", amount: null, say: "", why: "y".repeat(201) }), "at most 200 characters");
     expectRejected(options, '{"action":"call"', "only the JSON object");
     expectRejected(options, '["call"]', "only the JSON object");
   });

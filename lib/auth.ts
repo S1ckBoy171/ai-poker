@@ -48,6 +48,8 @@ if (!turnstileSecret) {
 export const auth = betterAuth({
   plugins: turnstileSecret ? [captcha({ provider: "cloudflare-turnstile", secretKey: turnstileSecret, endpoints: ["/sign-up/email"] })] : [],
   database: prismaAdapter(prisma, { provider: "postgresql" }),
+  // Deleting your account takes your password; settings, keys, hands and agents go with it (cascading deletes).
+  user: { deleteUser: { enabled: true } },
   emailAndPassword: { enabled: true, minPasswordLength: 1 }, // hash accounts take any password; email accounts need 8+ (hook below)
   // Trust the address the browser actually connected to (its Host header), so friends reaching the server by its
   // network address (npm run friends) can sign in. A page on another site can't change Host, so cross-site requests still fail.
