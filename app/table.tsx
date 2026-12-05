@@ -11,7 +11,8 @@ import { BrandName, Card, DIMS, Icon, SpadeBadge, netColor, type IconName } from
 
 /** A running turn clock, drawn as a shrinking bar under that seat's name. */
 export type Timer = { id: string; seat: number; limitMs: number; elapsedMs: number };
-export type LogEntry = { id: number; text: string; say?: string; kind?: "hand" | "error" | "spend" };
+/** `why` is an AI's private reason for its move: pass it only once the hand is over. */
+export type LogEntry = { id: number; text: string; say?: string; why?: string; kind?: "hand" | "error" | "spend" };
 
 const POT: Point = { x: 50, y: 39 }; // where the pot pill sits
 const BOARD_DELAY = [0, 110, 220, 0, 0]; // flop cards land one after another
@@ -810,6 +811,12 @@ export function LogPanel({ entries, open, onToggle, hidden, yourTurn, spend }: L
               <li key={entry.id} className={ENTRY_STYLES[entry.kind ?? "line"]}>
                 {entry.text}
                 {entry.say && <span className="block pl-3 italic text-cream/65">“{entry.say}”</span>}
+                {entry.why && (
+                  <span className="block pl-3 text-xs text-cream/60">
+                    <span className="uppercase tracking-wider text-gold/70">Why </span>
+                    {entry.why}
+                  </span>
+                )}
               </li>
             ))}
           </ol>
@@ -833,6 +840,7 @@ export function LogPanel({ entries, open, onToggle, hidden, yourTurn, spend }: L
           <li key={entry.id}>
             {entry.text}
             {entry.say && `. They say: ${entry.say}`}
+            {entry.why && `. Their reason: ${entry.why}`}
           </li>
         ))}
         {yourTurn && <li key={yourTurn.key}>{yourTurn.text}</li>}

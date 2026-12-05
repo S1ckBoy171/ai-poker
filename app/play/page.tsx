@@ -18,6 +18,7 @@ import {
   type Action,
   type AgentReply,
   type Game,
+  type MoveReason,
 } from "@/lib/poker";
 import { play } from "@/lib/sound";
 import { NO_SPEND, addSpend, describeSpend, spendCost, type Spend, type Usage } from "@/lib/usage";
@@ -40,10 +41,10 @@ import {
 } from "../table";
 import { Icon } from "../ui";
 
-type Entry = LogEntry & { hand: number; seat?: number };
+type Entry = LogEntry & { hand: number; seat?: number; line?: number }; // line: the action's index in that hand's history
 type Decision = AgentReply & { error?: string; usage?: Usage };
 /** Who just acted, and what came with it, for the table log. */
-type TurnNote = { seat?: number; say?: string; error?: string };
+type TurnNote = { seat?: number; say?: string; why?: string; error?: string };
 /** What AI turns have cost: in the hand being played, and in the whole match. */
 type MatchSpend = { hand: Spend; match: Spend };
 const NO_MATCH_SPEND: MatchSpend = { hand: NO_SPEND, match: NO_SPEND };
@@ -139,12 +140,16 @@ function appendToLog(log: Entry[], previous: Game | null, next: Game, turn: Turn
   if (turn.error && lastErrorForSeat !== turn.error) {
     added.push({ id: ++id, hand: next.hand, seat: turn.seat, text: turn.error, kind: "error" });
   }
-  const newLines = next.history.slice(newHand ? 0 : previous.history.length);
-  newLines.forEach((text, k) => {
+  const firstNewLine = newHand ? 0 : previous.history.length;
+  next.history.slice(firstNewLine).forEach((text, k) => {
     const entry: Entry = { id: ++id, hand: next.hand, text };
     if (k === 0) {
       entry.seat = turn.seat; // the first new line is the action that seat just took
       entry.say = turn.say;
+      if (turn.why) {
+        entry.why = turn.why;
+        entry.line = firstNewLine;
+      }
     }
     added.push(entry);
   });
@@ -176,8 +181,20 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   }
 }
 
-function saveFinishedHand(game: Game, config: Config, spend: Spend) {
-  const hand = { ...handRecord(game, config.playing ? 0 : -1), spend };
+/** The AIs' reasons for their moves in this game's current hand, from the table log. */
+function handReasons(log: Entry[], game: Game): MoveReason[] {
+  return log.flatMap(({ hand, seat, line, why }) => {
+    const isReason = hand === game.hand && why && line !== undefined && seat !== undefined;
+    return isReason ? [{ line, name: game.players[seat].name, why }] : [];
+  });
+}
+
+/** Reasons stay hidden while their hand is being played, so they can't tip off the other players. */
+const hideLiveReasons = (log: Entry[], game: Game): Entry[] =>
+  game.street === "done" ? log : log.map((entry) => (entry.why && entry.hand === game.hand ? { ...entry, why: undefined } : entry));
+
+function saveFinishedHand(game: Game, config: Config, reasons: MoveReason[], spend: Spend) {
+  const hand = { ...handRecord(game, config.playing ? 0 : -1, reasons), spend };
   fetch("/api/hands", {
     method: "POST",
     keepalive: true,
@@ -228,7 +245,7 @@ export default function PlayPage() {
       return [...log, { id, hand: next.hand, text: `AI spend this hand: ${describeSpend(handSpend)}`, kind: "spend" as const }].slice(-LOG_LIMIT);
     });
     if (cfg && handJustFinished) {
-      saveFinishedHand(next, cfg, handSpend);
+      saveFinishedHand(next, cfg, handReasons(appendToLog(log, previous, next, turn), next), handSpend);
     }
   };
   const restart = (config: Config) => {
@@ -341,7 +358,7 @@ export default function PlayPage() {
         if (request.signal.aborted) {
           return;
         }
-        const turn = { seat: game.turn, say: decision.say, error: decision.error };
+        const turn = { seat: game.turn, say: decision.say, why: decision.why, error: decision.error };
         commitFromEffect(game, act(game, legalize(game, decision.action)), turn, decision.usage);
       })
       .catch(() => {}); // aborted: settings changed, paused, or unmounted
@@ -506,7 +523,7 @@ export default function PlayPage() {
 
       {showStats && <StatsPanel game={game} labels={labels} />}
       <LogPanel
-        entries={log}
+        entries={hideLiveReasons(log, game)}
         open={showLog}
         onToggle={() => setShowLog(!showLog)}
         hidden={myTurn}

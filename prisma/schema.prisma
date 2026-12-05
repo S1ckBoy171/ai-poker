@@ -20,7 +20,7 @@ model Settings {
 model ApiKey {
   userId    String   @map("user_id") // keys belong to one account: nobody else's bot seats can spend them
   id        String
-  key       String
+  key       String // encrypted: "v1.<iv>.<tag>.<ciphertext>" (lib/key-crypto.ts)
   updatedAt DateTime @updatedAt @map("updated_at")
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 

@@ -1,0 +1,83 @@
+# Every pull request and every push to main: lint, typecheck, unit tests, a production build, then the API tests
+# against that build and a fresh Postgres. No request reaches an AI provider or Cloudflare.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: poker
+          POSTGRES_PASSWORD: poker
+          POSTGRES_DB: poker
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U poker"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://poker:poker@localhost:5432/poker
+      BETTER_AUTH_SECRET: ci-only-secret-not-used-anywhere-else
+      BETTER_AUTH_URL: http://127.0.0.1:3000
+      # No CAPTCHA in CI: Cloudflare isn't called, and the API test that needs it is skipped.
+      TURNSTILE_SECRET_KEY: ""
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (also runs prisma generate)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Database migrations
+        run: npx prisma migrate deploy
+
+      - name: Start the app
+        run: |
+          npm start > server.log 2>&1 &
+          for attempt in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:3000/login && exit 0
+            sleep 1
+          done
+          cat server.log
+          exit 1
+
+      - name: API tests
+        run: npm run test:api
+
+      - name: Server log
+        if: failure()
+        run: cat server.log || true

@@ -74,7 +74,7 @@ function SpendNote({ spend, label }: { spend: Spend; label: string }) {
   );
 }
 
-/** One hand: board and result in the summary; who held what, their net, and the action log when opened. */
+/** One hand: board and result in the summary; who held what, their net, and the action log (with the AIs' reasons) when opened. */
 function HandDetails({ hand, at }: { hand: HandRecord; at: Date }) {
   const isWinningCard = (card: string) => hand.winners.some((winner) => winner.cards.includes(card));
   const result = hand.winners
@@ -83,6 +83,8 @@ function HandDetails({ hand, at }: { hand: HandRecord; at: Date }) {
       return `${winner.name} won ${winner.amount.toLocaleString()}${withHand}`;
     })
     .join(", ");
+
+  const reasonByLine = new Map((hand.reasons ?? []).map((reason) => [reason.line, reason.why]));
 
   return (
     <details className="anim-rise group rounded-2xl bg-black/35 ring-1 ring-gold/20 open:bg-black/45">
@@ -127,7 +129,15 @@ function HandDetails({ hand, at }: { hand: HandRecord; at: Date }) {
         </table>
         <ol className="space-y-0.5 text-sm text-cream/85">
           {hand.history.map((line, k) => (
-            <li key={k}>{line}</li>
+            <li key={k}>
+              {line}
+              {reasonByLine.has(k) && (
+                <span className="block pb-1 pl-3 text-xs text-cream/60">
+                  <span className="uppercase tracking-wider text-gold/70">Why </span>
+                  {reasonByLine.get(k)}
+                </span>
+              )}
+            </li>
           ))}
         </ol>
       </div>

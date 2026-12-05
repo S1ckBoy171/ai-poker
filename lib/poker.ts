@@ -566,7 +566,11 @@ function finish(game: Game): Game {
 
 // ---- AI agents ----
 
-export type AgentReply = { action: Action; say?: string };
+/** `say` is table talk everyone hears now; `why` is the private reason, shown only once the hand is over. */
+export type AgentReply = { action: Action; say?: string; why?: string };
+
+const MAX_SAY_CHARS = 120;
+export const MAX_WHY_CHARS = 200;
 
 export const system = (name: string) =>
   `You are ${name}, an expert no-limit Texas Hold'em player at a table of AI agents. Your goal is to win as many chips as possible. Study the spot, then answer with only a JSON object.`;
@@ -580,7 +584,7 @@ export function describe(game: Game): string {
   return [
     ...tableLines(game),
     `Legal actions: ${callOrCheck}${raiseRange}.`,
-    `Reply with only this JSON: {"action":"fold|check|call|raise","amount":<total to raise to, raise only>,"say":"<short table talk, under 12 words>"}`,
+    `Reply with only this JSON: {"action":"fold|check|call|raise","amount":<total to raise to, raise only>,"say":"<short table talk, under 12 words>","why":"<your private reason for this move, one short sentence; shown to the table only after the hand>"}`,
   ].join("\n");
 }
 
@@ -631,18 +635,19 @@ export function parseReply(text: string): AgentReply | null {
     return null;
   }
 
-  const say = typeof reply.say === "string" ? reply.say.slice(0, 120) : undefined;
+  const say = typeof reply.say === "string" ? reply.say.slice(0, MAX_SAY_CHARS) : undefined;
+  const why = typeof reply.why === "string" && reply.why.trim() ? reply.why.trim().slice(0, MAX_WHY_CHARS) : undefined;
   const word = String(reply.action ?? "")
     .toLowerCase()
     .replace(/[^a-z]/g, "");
   if (word === "allin") {
-    return { action: { type: "raise", amount: Infinity }, say };
+    return { action: { type: "raise", amount: Infinity }, say, why };
   }
   const type = word === "bet" ? "raise" : word;
   if (type !== "fold" && type !== "check" && type !== "call" && type !== "raise") {
     return null;
   }
-  return { action: { type, amount: Number(reply.amount) || undefined }, say };
+  return { action: { type, amount: Number(reply.amount) || undefined }, say, why };
 }
 
 /** Fallback player for seats without a working API key. */
@@ -676,11 +681,15 @@ export type HandRecord = {
   history: string[];
   players: { name: string; cards: Card[]; delta: number; stack: number }[]; // cards only when shown at showdown, or your own
   winners: { name: string; amount: number; hand: string; cards: Card[] }[];
+  reasons?: MoveReason[]; // why the AIs made their moves; missing in hands saved before reasons existed
   spend?: Spend; // what the hand's AI turns cost; missing on hands saved before it was recorded
 };
 
+/** An AI's reason for one move: `line` is the index in `history` of the action it explains. */
+export type MoveReason = { line: number; name: string; why: string };
+
 /** What a finished hand looked like at the table; never the rest of the deck or cards nobody showed. */
-export function handRecord(game: Game, ownSeat: number): HandRecord {
+export function handRecord(game: Game, ownSeat: number, reasons: MoveReason[] = []): HandRecord {
   const wonBySeat = new Map(game.winners.map((winner) => [winner.seat, winner.amount]));
   const showdown = countInHand(game) > 1;
   const players = game.players.flatMap((player, seat) => {
@@ -702,5 +711,6 @@ export function handRecord(game: Game, ownSeat: number): HandRecord {
       hand: winner.hand,
       cards: winner.cards,
     })),
+    reasons,
   };
 }
