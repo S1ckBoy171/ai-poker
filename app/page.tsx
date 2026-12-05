@@ -12,7 +12,7 @@ type Tab = "build" | "match" | "friends";
 
 const TABS: [Tab, string][] = [
   ["build", "Build Your Agent"],
-  ["match", "Start Match with Bots"],
+  ["match", "Bots"],
   ["friends", "Play with Friends"],
 ];
 const NAV_LINK = "whitespace-nowrap rounded-full px-3 py-1.5 text-cream/80 ring-1 ring-gold/30 transition-colors hover:bg-black/30 hover:text-cream";

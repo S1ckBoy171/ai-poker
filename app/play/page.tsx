@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { authClient } from "@/lib/auth-client";
-import { AI_CALL_MS, PROVIDERS, type Config } from "@/lib/config";
+import { AI_CALL_MS, PROVIDERS, type Config, type MyAgent } from "@/lib/config";
 import { fetchJson } from "@/lib/fetch-json";
 import {
   act,
@@ -17,8 +17,11 @@ import {
   startHand,
   type Action,
   type AgentReply,
+  viewFor,
   type Game,
 } from "@/lib/poker";
+import type { StrictTurnResult } from "@/lib/strict-turn";
+import { timeoutMove, turnOptions } from "@/lib/turn-rules";
 import { play } from "@/lib/sound";
 import type { SettingsResponse } from "../api/settings/route";
 import { SettingsModal, type KeyEdits } from "../settings";
@@ -54,25 +57,30 @@ const YOUR_COLOR = "#e8c27a";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const isHuman = (config: Config, seat: number) => config.playing && seat === 0;
+/** Your seat (seat 1) is played by your saved agent when one is chosen, otherwise by you. */
+const myAgentAt = (config: Config, seat: number): MyAgent | null => (config.playing && seat === 0 ? config.myAgent : null);
+
+const isHuman = (config: Config, seat: number) => config.playing && seat === 0 && !config.myAgent;
 
 /**
- * Only a table you sit at can be paused. When you watch the AIs play each other (an AI vs AI match), nobody's turn
- * waits on you, so the match runs on, stopping only every WATCH_HANDS hands for you to choose to keep watching.
+ * Only a table you sit at yourself can be paused. When only AIs play (you watch, or your agent plays for you),
+ * nobody's turn waits on you, so the match runs on, stopping only every WATCH_HANDS hands for you to choose to
+ * keep watching.
  */
-const canPause = (config: Config) => config.playing;
+const canPause = (config: Config) => isHuman(config, 0);
 
 /** Names at the table; you are "Human", because "You" would read as the AI itself in its prompts. */
 function seatNames(config: Config) {
   const names: string[] = [];
   for (let seat = 0; seat < config.seats; seat++) {
-    names.push(isHuman(config, seat) ? "Human" : config.agents[seat].name);
+    const name = isHuman(config, seat) ? "Human" : (myAgentAt(config, seat)?.name ?? config.agents[seat].name);
+    names.push(name);
   }
   return names;
 }
 
 /** The settings that need a new game when they change. */
-const tableShape = (config: Config) => [config.seats, config.stack, config.bb, config.playing].join("|");
+const tableShape = (config: Config) => [config.seats, config.stack, config.bb, config.playing, config.myAgent?.id ?? ""].join("|");
 
 const freshGame = (config: Config) => startHand(newGame(seatNames(config), config.stack, config.bb));
 
@@ -166,6 +174,42 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
     }
     const name = game.players[game.turn].name;
     return { action: houseBot(game), error: `${name}: ${(e as Error).message} - house bot is playing for them.` };
+  }
+}
+
+/** Why a strict turn ended without a clean answer, for the table log; nothing when the agent answered first time. */
+function turnTrouble(result: StrictTurnResult, name: string): string | undefined {
+  const rejected = result.attempts.filter((attempt) => attempt.verdict !== "accepted");
+  if (result.end === "answered" || result.end === "only move") {
+    if (!rejected.length) {
+      return undefined;
+    }
+    const last = rejected.at(-1)?.reason ?? "";
+    return `${name}: ${rejected.length} answer${rejected.length > 1 ? "s" : ""} rejected before a legal move (last: ${last})`;
+  }
+  return `${name}: ${result.message}`;
+}
+
+/**
+ * Your saved agent plays your seat under the strict-turn rules: the server gets the hand as that seat sees it, and
+ * asks the agent until it answers legally or its turn time runs out. With no move (a key problem, or the server
+ * can't be reached), it checks if that is free and otherwise folds, like a player whose clock runs out.
+ */
+async function decideForMyAgent(game: Game, agent: MyAgent, signal: AbortSignal): Promise<Decision> {
+  const fallback = timeoutMove(turnOptions(game));
+  try {
+    const result = await fetchJson<StrictTurnResult>(`/api/agents/${encodeURIComponent(agent.id)}/turn`, {
+      method: "POST",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(agent.turnSeconds * 1000 + AI_REPLY_GRACE_MS)]),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game: viewFor(game, game.turn), turnSeconds: agent.turnSeconds }),
+    });
+    return { action: result.move ?? fallback, say: result.say, error: turnTrouble(result, agent.name) };
+  } catch (e) {
+    if (signal.aborted) {
+      throw e;
+    }
+    return { action: fallback, error: `${agent.name}: ${(e as Error).message} - ${fallback.type} this turn.` };
   }
 }
 
@@ -295,7 +339,7 @@ export default function PlayPage() {
           return;
         }
         const handsWatched = game.hand - watchFrom + 1;
-        if (!cfg.playing && handsWatched >= WATCH_HANDS) {
+        if (!canPause(cfg) && handsWatched >= WATCH_HANDS) {
           setPaused(`${WATCH_HANDS} hands played. Resume to keep watching (every AI turn is a paid call)`);
           return;
         }
@@ -309,7 +353,9 @@ export default function PlayPage() {
     }
     const request = new AbortController();
     const startedAt = Date.now();
-    decide(game, request.signal)
+    const myAgent = myAgentAt(cfg, game.turn);
+    const decision = myAgent ? decideForMyAgent(game, myAgent, request.signal) : decide(game, request.signal);
+    decision
       .then(async (decision) => {
         const elapsed = Date.now() - startedAt;
         await sleep(Math.max(0, MIN_AI_TURN_MS[cfg.speed] - elapsed));
@@ -342,8 +388,9 @@ export default function PlayPage() {
     return () => clearInterval(clock);
   }, [ticking]);
 
-  const me = cfg?.playing ? 0 : -1;
-  useTableSounds(game, me, muted);
+  const me = cfg?.playing ? 0 : -1; // your seat, whether you or your agent plays it
+  const humanSeat = cfg && isHuman(cfg, 0) ? 0 : -1;
+  useTableSounds(game, humanSeat, muted); // no "your turn" chime when your agent is the one to act
 
   if (!cfg || !game) {
     return <main className="grid min-h-dvh place-items-center px-4 text-center font-display text-2xl text-gold">{loadError || "Shuffling…"}</main>;
@@ -387,8 +434,9 @@ export default function PlayPage() {
     setGame({ ...game, players });
   };
 
+  const yourAgent = myAgentAt(cfg, 0);
   const labels = game.players.map((player, seat) => (isHuman(cfg, seat) ? "You" : player.name));
-  const colors = game.players.map((_, seat) => (isHuman(cfg, seat) ? YOUR_COLOR : PROVIDERS[cfg.agents[seat].provider].color));
+  const colors = game.players.map((_, seat) => (seat === me ? YOUR_COLOR : PROVIDERS[cfg.agents[seat].provider].color));
   const myTurn = isHuman(cfg, game.turn) && paused === null;
   const aiTurn = game.turn >= 0 && !isHuman(cfg, game.turn);
   const thinkingSecs = Math.floor(Math.max(0, now - turnAt) / 1000);
@@ -421,6 +469,7 @@ export default function PlayPage() {
         status={
           <>
             Hand #{game.hand} · Blinds {game.sb}/{game.bb}
+            {yourAgent && <> · {yourAgent.name} plays for you</>}
           </>
         }
       >
@@ -479,7 +528,7 @@ export default function PlayPage() {
       )}
 
       {showStats && <StatsPanel game={game} labels={labels} />}
-      <LogPanel entries={log} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
+      <LogPanel entries={log} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, humanSeat)} />
 
       {gameOver && (
         <div className="anim-fade fixed inset-0 z-40 grid place-items-center bg-black/60 p-4">
