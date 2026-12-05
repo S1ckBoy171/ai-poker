@@ -12,6 +12,8 @@ npm test                   # poker engine checks
 npm run typecheck          # route types + tsc
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build` and the API tests against a fresh Postgres on every pull request and every push to `main`.
+
 Everything needs an account (see Accounts). The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
