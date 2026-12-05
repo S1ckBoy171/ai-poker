@@ -25,7 +25,7 @@ const CHECK_COLORS: Record<CheckStatus["kind"], string> = {
   error: "text-red-200",
 };
 const JSON_HEADERS = { "Content-Type": "application/json" };
-const KEYS_LOCATION = "Start Match with Bots → API keys";
+const KEYS_LOCATION = "Bots → API keys";
 
 export function NodePanel({ node, fields, keyHints, onChange }: NodePanelProps) {
   if (!node) {

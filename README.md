@@ -32,7 +32,8 @@ Bot-match settings, API keys and hand history belong to one account each: nobody
 ## Home page
 
 - **Build Your Agent**: build up to 10 agents on an n8n-style canvas (React Flow): a locked Table state node and your Prompt wired into a Model, which feeds a locked Output node. Test runs one strict turn on a random sample hand with your saved key. Design: `docs/superpowers/specs/2026-10-09-agent-builder-design.md`; roadmap: `docs/agents-roadmap.md`.
-- **Start Match with Bots**: paste one API key, click **Check models** to list the models that key can use (up to the newest 100), pick a model per bot or one for all, then **Start match**. The provider is detected from the key (`sk-ant-`, `sk-or-`, `sk-`). This saves the key, clears per-seat keys, and opens the table at `/play`.
+- **Bots**: paste one API key, click **Check models** to list the models that key can use (up to the newest 100), pick a model per bot or one for all, then **Start match**. The provider is detected from the key (`sk-ant-`, `sk-or-`, `sk-`). This saves the key, clears per-seat keys, and opens the table at `/play`.
+  Pick **My agent plays against agents** to let one of your saved agents (Build Your Agent) take seat 1: choose the agent and its turn time (5 s to 5 min). Each of its turns runs on the server under the strict-turn rules (`POST /api/agents/[id]/turn`) with your saved key for its provider; with no legal answer in time it checks or folds. Nobody waits on it, so like an AI vs AI match it can't be paused and stops every 100 hands.
 - **Play with Friends**: humans only. Create a table (you host and deal) or join one with its code. Each table has a random 8-character code and an invite link, `/t/<code>`.
 
 ## Bot matches (`/play`)

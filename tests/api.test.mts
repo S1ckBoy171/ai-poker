@@ -8,7 +8,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { before, describe, test } from "node:test";
 import { AGENT_LIMIT, newAgentLayout, REQUIRED_WIRES, type AgentSummary, type SavedAgent } from "../lib/built-agents.ts";
 import { DEFAULTS, type Config } from "../lib/config.ts";
-import type { HandRecord } from "../lib/poker.ts";
+import { newGame, startHand, viewFor, type HandRecord } from "../lib/poker.ts";
 import type { TableView } from "../lib/tables.ts";
 
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3000";
@@ -435,6 +435,7 @@ describe("built agents", () => {
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "PUT", body: agentInput("Stolen") }),
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "DELETE" }),
       request(`/api/agents/${mine.id}/test`, { cookie: stranger, body: { turnSeconds: 30 } }),
+      request(`/api/agents/${mine.id}/turn`, { cookie: stranger, body: { turnSeconds: 30, game: botTableSpot() } }),
     ];
     for (const reply of await Promise.all(attempts)) {
       assert.equal(reply.status, 404, reply.text);
@@ -498,6 +499,29 @@ describe("built agents", () => {
     assert.equal(noKey.body.error, "Add your Anthropic API key first.");
   });
 
+  test("your agent's turn at the Bots table needs a listed turn time, a live hand with it to act, and a saved key", async () => {
+    const agent = await createAgent("Seat Agent");
+    const turn = (body: unknown) => request(`/api/agents/${agent.id}/turn`, { cookie, body });
+
+    const badTime = await turn({ turnSeconds: 7, game: botTableSpot() });
+    assert.equal(badTime.status, 400);
+    assert.match(badTime.body.error ?? "", /^Pick a turn time of 5, 10, 15/);
+
+    const finished = { ...botTableSpot(), street: "done", turn: -1 };
+    for (const game of [undefined, "a hand", finished]) {
+      const reply = await turn({ turnSeconds: 15, game });
+      assert.equal(reply.status, 400, JSON.stringify(game));
+      assert.equal(reply.body.error, "That isn't a hand with your agent to act.");
+    }
+
+    const noKey = await turn({ turnSeconds: 15, game: botTableSpot() });
+    assert.equal(noKey.status, 400);
+    assert.equal(noKey.body.error, "Add your Anthropic API key first.");
+
+    const unknown = await request(`/api/agents/${randomUUID()}/turn`, { cookie, body: { turnSeconds: 15, game: botTableSpot() } });
+    assert.equal(unknown.status, 404);
+  });
+
   test("agents need a signed-in session from the app's own page", async () => {
     const signedOut = await request("/api/agents", { body: agentInput("Anon") });
     assert.equal(signedOut.status, 401);
@@ -505,6 +529,12 @@ describe("built agents", () => {
     assert.equal(crossSite.status, 403);
   });
 });
+
+/** A fresh Bots table hand as the seat to act sees it, the way the play page sends it. */
+function botTableSpot() {
+  const game = startHand(newGame(["Mine", "Opus", "Sol"], 1000, 20));
+  return viewFor(game, game.turn);
+}
 
 describe("hand history", () => {
   let owner = "";

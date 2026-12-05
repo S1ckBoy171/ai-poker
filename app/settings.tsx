@@ -191,7 +191,7 @@ export function SettingsModal({ cfg, hints, onSave, onClose }: SettingsModalProp
                   if (draft.playing && seat === 0) {
                     return (
                       <div key={seat} className="rounded-xl bg-black/20 px-3 py-2.5 text-sm">
-                        <b>Seat 1</b> · You
+                        <b>Seat 1</b> · {draft.myAgent ? `Your agent ${draft.myAgent.name}` : "You"}
                       </div>
                     );
                   }
