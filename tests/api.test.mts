@@ -519,6 +519,14 @@ describe("hand history", () => {
     assert(!(await request("/history", { cookie: other })).text.includes(player), "other accounts don't");
   });
 
+  test("the AIs' reasons are saved with the hand and shown under their moves", async () => {
+    const why = `Pot odds ${randomInt(1e9)}`;
+    const hand = { ...handFor("Bot"), reasons: [{ line: 0, name: "Bot", why }] };
+    const saved = await request("/api/hands", { cookie: owner, body: { gameId: randomUUID(), hand } });
+    assert.equal(saved.status, 200);
+    assert((await request("/history", { cookie: owner })).text.includes(why), "the reason is on the history page");
+  });
+
   test("malformed or oversized hands are refused", async () => {
     const hand = handFor("Someone");
     const badBodies = [
@@ -528,6 +536,7 @@ describe("hand history", () => {
       { gameId: "game", hand: { ...hand, number: 0 } },
       { gameId: "game", hand: { ...hand, number: 1.5 } },
       { gameId: "game", hand: { ...hand, winners: undefined } },
+      { gameId: "game", hand: { ...hand, reasons: "because" } },
       { gameId: "game" },
     ];
     for (const body of badBodies) {

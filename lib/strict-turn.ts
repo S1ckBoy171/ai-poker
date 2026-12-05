@@ -17,6 +17,7 @@ export type TurnEnd = "answered" | "only move" | "out of time" | "call limit" | 
 export type StrictTurnResult = {
   move: Action | null; // null when the turn ended without a move (a key problem, or cancelled)
   say: string;
+  why: string; // the agent's private reason; "" when it gave none or wasn't asked
   briefing: string;
   attempts: Attempt[];
   end: TurnEnd;
@@ -46,9 +47,10 @@ export async function playStrictTurn(input: StrictTurnInput): Promise<StrictTurn
   const turnBriefing = briefing(input.game);
   const attempts: Attempt[] = [];
 
-  const finish = (end: TurnEnd, move: Action | null, message: string, say = ""): StrictTurnResult => ({
+  const finish = (end: TurnEnd, move: Action | null, message: string, say = "", why = ""): StrictTurnResult => ({
     move,
     say,
+    why,
     briefing: turnBriefing,
     attempts,
     end,
@@ -103,7 +105,7 @@ export async function playStrictTurn(input: StrictTurnInput): Promise<StrictTurn
     const verdict = checkAnswer(options, answer);
     if (verdict.ok) {
       attempts.push({ answer, verdict: "accepted" });
-      return finish("answered", verdict.answer.action, `Answered on attempt ${attempts.length}.`, verdict.answer.say);
+      return finish("answered", verdict.answer.action, `Answered on attempt ${attempts.length}.`, verdict.answer.say, verdict.answer.why);
     }
     attempts.push({ answer, verdict: "rejected", reason: verdict.reason });
     addRejection(messages, answer, verdict.reason, options);

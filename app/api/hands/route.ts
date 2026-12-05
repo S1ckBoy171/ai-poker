@@ -30,7 +30,8 @@ export async function POST(req: Request) {
   const handNumber = hand?.number;
   const validNumber = typeof handNumber === "number" && Number.isInteger(handNumber) && handNumber > 0;
   const validLists = [hand?.board, hand?.history, hand?.players, hand?.winners].every(Array.isArray);
-  if (!validGameId || !validNumber || !validLists) {
+  const validReasons = hand?.reasons === undefined || Array.isArray(hand.reasons);
+  if (!validGameId || !validNumber || !validLists || !validReasons) {
     return badRequest();
   }
   await saveHand(userId, gameId, hand as HandRecord);
