@@ -2,8 +2,12 @@ import { askAgent } from "@/lib/agents";
 import { PROVIDERS } from "@/lib/config";
 import { getAgentKey, getConfig } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { estimateCost, type Usage } from "@/lib/usage";
 
 const MAX_PROMPT_LENGTH = 20_000;
+
+/** The answer to one AI turn: the reply text, and the tokens and estimated USD it cost. */
+export type AgentTurnResponse = { text: string; usage: Usage };
 
 /** Body: { seat, prompt }. Provider, model, effort and key come from this account's saved settings, never from the browser. */
 export async function POST(req: Request) {
@@ -29,8 +33,13 @@ export async function POST(req: Request) {
   }
 
   try {
-    const text = await askAgent({ agent, key, prompt, signal: req.signal });
-    return Response.json({ text });
+    const reply = await askAgent({ agent, key, prompt, signal: req.signal });
+    const usage: Usage = {
+      inputTokens: reply.usage.inputTokens,
+      outputTokens: reply.usage.outputTokens,
+      cost: estimateCost(agent.provider, agent.model, reply.usage),
+    };
+    return Response.json({ text: reply.text, usage } satisfies AgentTurnResponse);
   } catch (e) {
     return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 502 });
   }

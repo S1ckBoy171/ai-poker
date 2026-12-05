@@ -1,6 +1,7 @@
 import { saveHand } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
 import type { HandRecord } from "@/lib/poker";
+import { isSpend } from "@/lib/usage";
 
 const MAX_BODY_LENGTH = 100_000;
 const GAME_ID = /^[\w-]{1,64}$/;
@@ -34,6 +35,10 @@ export async function POST(req: Request) {
   if (!validGameId || !validNumber || !validLists || !validReasons) {
     return badRequest();
   }
-  await saveHand(userId, gameId, hand as HandRecord);
+  const record = { ...hand } as HandRecord;
+  if (!isSpend(record.spend)) {
+    delete record.spend; // a malformed spend is dropped, not the hand
+  }
+  await saveHand(userId, gameId, record);
   return Response.json({ ok: true });
 }

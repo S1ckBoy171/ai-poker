@@ -1,4 +1,5 @@
 // No-limit Texas Hold'em engine. Pure functions: every call returns a new Game.
+import type { Spend } from "./usage.ts";
 
 export type Card = string; // rank + suit, e.g. "As", "Td", "7h"
 export type Action = { type: "fold" | "check" | "call" | "raise"; amount?: number }; // raise amount = total bet this street
@@ -681,6 +682,7 @@ export type HandRecord = {
   players: { name: string; cards: Card[]; delta: number; stack: number }[]; // cards only when shown at showdown, or your own
   winners: { name: string; amount: number; hand: string; cards: Card[] }[];
   reasons?: MoveReason[]; // why the AIs made their moves; missing in hands saved before reasons existed
+  spend?: Spend; // what the hand's AI turns cost; missing on hands saved before it was recorded
 };
 
 /** An AI's reason for one move: `line` is the index in `history` of the action it explains. */
