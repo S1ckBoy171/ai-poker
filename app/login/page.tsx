@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { authClient } from "@/lib/auth-client";
 import { HASH, HASH_DOMAIN, ID_HEADER, NEW_HASH_EMAIL, WRONG_HASH_LOGIN, hashOf, idHeaderValue } from "@/lib/hash-accounts";
 import { TURNSTILE_SITE_KEY, Turnstile } from "../turnstile";
@@ -92,6 +92,13 @@ async function createEmailAccount(name: string, email: string, password: string,
   }
 }
 
+/** Guests can only play at friend tables, so the guest button shows only on the way to one. */
+const friendTableNext = () => {
+  const next = nextPath();
+  return /^\/t\/[0-9a-f]{8}$/.test(next) ? next : "";
+};
+const noUpdates = () => () => {}; // the URL doesn't change while this page is open
+
 async function signInWithEmail(email: string, password: string) {
   const { error } = await authClient.signIn.email({ email, password });
   if (error) {
@@ -111,6 +118,22 @@ export default function LoginPage() {
   const [captcha, setCaptcha] = useState(""); // Turnstile token for creating an account
   const [captchaRound, setCaptchaRound] = useState(0); // bump to get a fresh widget (tokens work once)
   const update = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
+  const guest = Boolean(session?.user.isAnonymous);
+  // The friend table you were sent here from, if any. The URL is read in the browser only (the server render has none).
+  const tablePath = useSyncExternalStore(noUpdates, friendTableNext, () => "");
+
+  /** Play now with no account: a guest session, then straight to the table. */
+  const playAsGuest = async () => {
+    setError("");
+    setBusy(true);
+    const { error: guestError } = await authClient.signIn.anonymous();
+    if (guestError) {
+      setError(guestError.message || "Could not start as a guest. Try again.");
+      setBusy(false);
+      return;
+    }
+    router.push(tablePath);
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -216,7 +239,12 @@ export default function LoginPage() {
   return (
     <Shell>
       <h1 className="font-display text-4xl font-bold tracking-wide text-white sm:text-5xl">{creating ? "CREATE ACCOUNT" : "SIGN IN"}</h1>
-      {session && (
+      {guest && (
+        <p className="mt-2 text-sm text-cream/75">
+          You&apos;re playing as a guest. Create an account or sign in to keep your seats and unlock bots and agents.
+        </p>
+      )}
+      {session && !guest && (
         <p className="mt-2 text-sm text-cream/75">
           Signed in as <b>{session.user.name}</b>.{" "}
           <Link href="/" className="underline hover:text-cream">
@@ -300,6 +328,22 @@ export default function LoginPage() {
           {submitLabel}
         </button>
       </form>
+      {tablePath && !session && (
+        <div className="mx-auto mt-6 max-w-md border-t border-gold/20 pt-5">
+          <button
+            type="button"
+            onClick={playAsGuest}
+            disabled={busy}
+            className="w-full rounded-full px-5 py-2 ring-1 ring-gold/50 hover:bg-black/30 disabled:opacity-60"
+          >
+            PLAY AS A GUEST
+          </button>
+          <p className="mt-2 text-xs text-cream/60">
+            Just a name and an avatar at this table. Guests can only play at friend tables, and everything is deleted after a day unless you create an
+            account.
+          </p>
+        </div>
+      )}
     </Shell>
   );
 }

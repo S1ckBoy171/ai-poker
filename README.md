@@ -14,7 +14,7 @@ npm run typecheck          # route types + tsc
 
 GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build` and the API tests against a fresh Postgres on every pull request and every push to `main`.
 
-Everything needs an account (see Accounts). The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
+Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
@@ -26,6 +26,8 @@ Login uses [Better Auth](https://better-auth.com) with two kinds of account, on 
 - **Email**: email and a password of 8+ characters.
 
 Limits on account creation: a Cloudflare Turnstile CAPTCHA (`.env.example` ships Cloudflare's always-pass test keys; use your own before going online), 3 sign-ups per minute per address and 10 sign-ins, and at most `HASH_ACCOUNTS_PER_HOUR` (default 30) new hash accounts per hour for the whole server. You can't choose a hash, and a wrong ID, password or hash gives the same error.
+
+**Guests** (Better Auth's anonymous plugin, `lib/guests.ts`): opening an invite link while signed out offers **Play as a guest** on the login page. A guest picks a name and an avatar when joining the table, and can only join and play at friend tables: hosting a table, bots, agents, keys, settings and history need an account (the API answers 403). A guest lasts a day: after that their session is refused, and the next time anyone starts as a guest, day-old guests are stood up from their tables and deleted. Creating an account or signing in as a guest keeps their seats (an account that already sits at the same table keeps its own seat, and the guest's stands up). At most `GUESTS_PER_HOUR` (default 60) new guests per hour for the whole server, and 3 a minute per address.
 
 Bot-match settings, API keys and hand history belong to one account each: nobody else's bots can spend your keys. Pages redirect to `/login` without a session (`proxy.ts`), and every API route checks the session itself.
 
@@ -48,7 +50,7 @@ Switching tabs or windows doesn't pause the game. When you play, the **Pause** b
 
 ## Friend tables (`/t/<code>`)
 
-The server owns the game (`tables` table). Each account gets one seat at a table, and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). Players poll the table every second. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
+The server owns the game (`tables` table). Each account (or guest) gets one seat at a table, with a name and an avatar (`lib/avatars.ts`), and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). Players poll the table every second. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
 
 The host (who created the table) deals the first hand. If the host hasn't had the table open for 20 seconds, the next player who has takes over the deal.
 
@@ -61,7 +63,7 @@ npm run build
 npm run friends   # listens on all interfaces; friends open http://<your-ip>:3000/t/<code>
 ```
 
-`npm run friends` sets `FRIENDS_ONLY=1`, which switches off bot matches, model lookups and settings. Friends need an account too (a hash account takes seconds). Before putting it on the internet, see `ROADMAP.md`.
+`npm run friends` sets `FRIENDS_ONLY=1`, which switches off bot matches, model lookups and settings. Friends can play as guests, or with an account (a hash account takes seconds). Before putting it on the internet, see `ROADMAP.md`.
 
 ## Layout
 
@@ -73,7 +75,8 @@ npm run friends   # listens on all interfaces; friends open http://<your-ip>:300
 - `lib/tables.ts`: friend tables (create, join, deal, act), stored with an optimistic version lock; `lib/table-rules.ts`: the rules they run on with no database (seats per account, the host, turn timeouts, sitting out, the next deal)
 - `lib/db.ts`, `prisma/`: Prisma client, schema and migrations
 - `lib/auth.ts`, `lib/auth-client.ts`, `lib/hash-accounts.ts`, `proxy.ts`: Better Auth setup, hash-account rules, the login redirect
-- `lib/guard.ts`: session check for every API route; plus same-origin and friends-mode checks for routes that touch API keys
+- `lib/guard.ts`: session check for every API route (guests only at friend tables); plus same-origin and friends-mode checks for routes that touch API keys
+- `lib/guests.ts`, `lib/guest-rules.ts`: guest cap and day-old clean-up; who is a guest and when they expire
 - `lib/sound.ts`: table sounds, synthesized with Web Audio
 - `app/page.tsx`: home page with the three tabs; `app/login/page.tsx` and `app/turnstile.tsx`: sign in, create account, CAPTCHA
 - `app/play/page.tsx`: bot match; `app/t/[code]/`: friend table

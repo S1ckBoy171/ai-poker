@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { authClient } from "@/lib/auth-client";
+import { freeAvatar } from "@/lib/avatars";
 import { fetchJson } from "@/lib/fetch-json";
 import { playersReady, playersWithChips, type Game } from "@/lib/poker";
 import { play } from "@/lib/sound";
@@ -25,6 +26,7 @@ import {
   type LogEntry,
   type Timer,
 } from "../../table";
+import { AvatarPicker } from "../../ui";
 import { ChatPanel } from "./chat-panel";
 
 const COLORS = ["#e8c27a", "#d97757", "#10a37f", "#7c7ff5", "#e05d8a", "#3fa7d6", "#9ccc65", "#ffb74d", "#ba68c8"];
@@ -50,7 +52,9 @@ export function FriendTable() {
   const [error, setError] = useState("");
   const [timer, setTimer] = useState<(Timer & { deadline: number }) | null>(null);
   const [name, setName] = useState("");
+  const [avatar, setAvatar] = useState(""); // "" until picked: then the first one nobody at the table has
   const { data: session } = authClient.useSession();
+  const guest = Boolean(session?.user.isAnonymous);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showLog, setShowLog] = useState(false);
@@ -196,7 +200,8 @@ export function FriendTable() {
   );
   const join = (e: FormEvent) => {
     e.preventDefault();
-    send({ op: "join", name: name || session?.user.name }); // defaults to your account name
+    const accountName = guest ? "" : session?.user.name; // an account's name is the default; a guest types one
+    send({ op: "join", name: name || accountName, avatar: avatar || freeAvatar(view?.avatars ?? []) });
   };
   const copyInvite = async () => {
     const url = `${location.origin}/t/${code}`;
@@ -234,6 +239,15 @@ export function FriendTable() {
       play("tick");
     }
   };
+  const guestNote = guest && (
+    <p className="mt-6 text-sm text-cream/70">
+      You&apos;re playing as a guest: your seat lasts a day.{" "}
+      <Link href={`/login?next=/t/${code}`} className="underline hover:text-cream">
+        Create an account or sign in
+      </Link>{" "}
+      to keep it.
+    </p>
+  );
   const errorMessage = error && (
     <p role="alert" className="mt-3 text-red-200">
       {error}
@@ -242,7 +256,7 @@ export function FriendTable() {
 
   // Not seated yet: say who you are.
   if (me < 0) {
-    const haveName = Boolean(name.trim() || session); // typed, or taken from your account
+    const haveName = Boolean(name.trim() || (session && !guest)); // typed, or taken from your account
     return (
       <Shell>
         <h1 className="font-display text-4xl font-bold tracking-wide text-white sm:text-5xl">JOIN THE TABLE</h1>
@@ -254,7 +268,7 @@ export function FriendTable() {
             autoFocus
             aria-label="Your name"
             maxLength={16}
-            placeholder={session?.user.name.slice(0, 16) ?? "Your name"}
+            placeholder={(!guest && session?.user.name.slice(0, 16)) || "Your name"}
             className="field w-full text-lg"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -263,7 +277,11 @@ export function FriendTable() {
             JOIN
           </button>
         </form>
+        <div className="mx-auto mt-4 max-w-md">
+          <AvatarPicker value={avatar || freeAvatar(view.avatars)} taken={view.avatars} onPick={setAvatar} />
+        </div>
         {errorMessage}
+        {guestNote}
       </Shell>
     );
   }
@@ -294,8 +312,11 @@ export function FriendTable() {
         <ul className="mt-3 flex flex-wrap justify-center gap-2">
           {view.names.map((seatName, seat) => (
             <li key={seat} className="anim-pop flex items-center gap-2 rounded-full bg-black/35 py-1 pl-1 pr-3 ring-1 ring-gold/25">
-              <span className="grid h-7 w-7 place-items-center rounded-full font-display text-sm text-white" style={{ background: colorFor(seat, view.names.length) }}>
-                {seatName.slice(0, 2).toUpperCase()}
+              <span
+                className="grid h-7 w-7 place-items-center rounded-full font-display text-sm text-white"
+                style={{ background: colorFor(seat, view.names.length) }}
+              >
+                {view.avatars[seat] || seatName.slice(0, 2).toUpperCase()}
               </span>
               {seat === me ? `${seatName} (you)` : seatName}
               {seat === view.host && <span className="text-xs text-cream/50">host</span>}
@@ -315,6 +336,7 @@ export function FriendTable() {
           Stand up and leave
         </button>
         {errorMessage}
+        {guestNote}
         {standDialog}
       </Shell>
     );
@@ -371,6 +393,7 @@ export function FriendTable() {
           me={me}
           labels={labels}
           colors={colors}
+          avatars={view.avatars}
           thinking={!handOver && game.turn !== me ? { seat: game.turn } : undefined}
           timer={timer}
           bubbles={bubbles}

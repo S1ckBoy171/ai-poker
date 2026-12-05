@@ -82,6 +82,7 @@ model User {
   email         String
   emailVerified Boolean   @default(false)
   image         String?
+  isAnonymous   Boolean?  @default(false) // a guest (Better Auth anonymous plugin): friend tables only, deleted after a day
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   sessions      Session[]
@@ -93,6 +94,7 @@ model User {
 
   @@unique([email])
   @@index([createdAt])
+  @@index([isAnonymous, createdAt])
   @@map("user")
 }
 

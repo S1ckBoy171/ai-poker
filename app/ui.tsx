@@ -1,5 +1,6 @@
 // Small presentational pieces shared by the pages, the table and the settings modal (no hooks, server-safe).
 import type { CSSProperties } from "react";
+import { AVATARS } from "@/lib/avatars";
 import type { Card as CardCode } from "@/lib/poker";
 
 const PATHS = {
@@ -105,6 +106,29 @@ export function Card({ card, size, win, dim, delay = 0 }: CardProps) {
         <span>{SUITS[suit]}</span>
       </span>
       <span className="absolute bottom-[5%] right-[9%] text-[1.7em]">{SUITS[suit]}</span>
+    </div>
+  );
+}
+
+/** Pick a seat avatar; the ones already at the table are dimmed but can still be picked. */
+export function AvatarPicker({ value, taken = [], onPick }: { value: string; taken?: readonly string[]; onPick: (avatar: string) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Your avatar" className="flex flex-wrap justify-center gap-1.5">
+      {AVATARS.map((avatar) => (
+        <button
+          key={avatar}
+          type="button"
+          role="radio"
+          aria-checked={value === avatar}
+          aria-label={`Avatar ${avatar}`}
+          onClick={() => onPick(avatar)}
+          className={`grid h-10 w-10 place-items-center rounded-full text-xl transition ${
+            value === avatar ? "bg-gold/30 ring-2 ring-gold" : "bg-black/30 ring-1 ring-gold/20 hover:bg-black/50"
+          } ${taken.includes(avatar) && value !== avatar ? "opacity-40" : ""}`}
+        >
+          {avatar}
+        </button>
+      ))}
     </div>
   );
 }
