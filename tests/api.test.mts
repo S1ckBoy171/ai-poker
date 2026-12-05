@@ -244,6 +244,25 @@ describe("settings and API keys", () => {
     assert(!read.text.includes("sk-or-v1-test-key"));
   });
 
+  test("deleting your account takes your password and removes its keys and settings", async () => {
+    const email = uniqueEmail();
+    const signedUp = await signUpEmail("Leaver", email, "longenough");
+    const leaver = signedUp.cookie;
+    await putSettings(leaver, { keys: { anthropic: "sk-ant-leaver-9999" } });
+
+    const wrong = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "not-it" } });
+    assert.notEqual(wrong.status, 200, "a wrong password deletes nothing");
+    assert.deepEqual((await getSettings(leaver)).body.keys, { anthropic: "••••9999" });
+
+    const deleted = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "longenough" } });
+    assert.equal(deleted.status, 200, deleted.text);
+    assert.equal((await getSettings(leaver)).status, 401, "the session went with the account");
+
+    const again = await signUpEmail("Leaver", email, "longenough");
+    assert.equal(again.status, 200, "the address is free again");
+    assert.deepEqual((await getSettings(again.cookie)).body.keys, {}, "nothing carried over");
+  });
+
   test("settings and keys belong to one account", async () => {
     assert.deepEqual((await getSettings(ann)).body.keys, {});
     const annSaved = await putSettings(ann, { config: { seats: 9 } });
