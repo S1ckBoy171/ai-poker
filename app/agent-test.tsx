@@ -129,6 +129,12 @@ function TestResult({ result }: { result: StrictTurnResult }) {
         <b className="font-display tracking-wide text-white">{moveLabel(result.move)}</b>
         {result.say && <span className="italic text-cream/75"> &ldquo;{result.say}&rdquo;</span>}
       </p>
+      {result.why && (
+        <p className="text-cream/85">
+          <span className="text-xs uppercase tracking-wider text-gold/80">Why </span>
+          {result.why}
+        </p>
+      )}
       <p className="text-cream/75">
         {result.message} ({(result.ms / 1000).toFixed(1)} s)
       </p>

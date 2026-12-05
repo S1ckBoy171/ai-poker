@@ -18,6 +18,7 @@ import {
   type Action,
   type AgentReply,
   type Game,
+  type MoveReason,
 } from "@/lib/poker";
 import { play } from "@/lib/sound";
 import type { SettingsResponse } from "../api/settings/route";
@@ -38,10 +39,10 @@ import {
 } from "../table";
 import { Icon } from "../ui";
 
-type Entry = LogEntry & { hand: number; seat?: number };
+type Entry = LogEntry & { hand: number; seat?: number; line?: number }; // line: the action's index in that hand's history
 type Decision = AgentReply & { error?: string };
 /** Who just acted, and what came with it, for the table log. */
-type TurnNote = { seat?: number; say?: string; error?: string };
+type TurnNote = { seat?: number; say?: string; why?: string; error?: string };
 
 const IDLE_MS = 5 * 60_000; // while you play: no clicks/keys for this long = you're away, stop paying for AI turns
 const WATCH_HANDS = 100; // an AI vs AI match stops after this many hands, until you choose to keep watching
@@ -134,12 +135,16 @@ function appendToLog(log: Entry[], previous: Game | null, next: Game, turn: Turn
   if (turn.error && lastErrorForSeat !== turn.error) {
     added.push({ id: ++id, hand: next.hand, seat: turn.seat, text: turn.error, kind: "error" });
   }
-  const newLines = next.history.slice(newHand ? 0 : previous.history.length);
-  newLines.forEach((text, k) => {
+  const firstNewLine = newHand ? 0 : previous.history.length;
+  next.history.slice(firstNewLine).forEach((text, k) => {
     const entry: Entry = { id: ++id, hand: next.hand, text };
     if (k === 0) {
       entry.seat = turn.seat; // the first new line is the action that seat just took
       entry.say = turn.say;
+      if (turn.why) {
+        entry.why = turn.why;
+        entry.line = firstNewLine;
+      }
     }
     added.push(entry);
   });
@@ -169,12 +174,24 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   }
 }
 
-function saveFinishedHand(game: Game, config: Config) {
+/** The AIs' reasons for their moves in this game's current hand, from the table log. */
+function handReasons(log: Entry[], game: Game): MoveReason[] {
+  return log.flatMap(({ hand, seat, line, why }) => {
+    const isReason = hand === game.hand && why && line !== undefined && seat !== undefined;
+    return isReason ? [{ line, name: game.players[seat].name, why }] : [];
+  });
+}
+
+/** Reasons stay hidden while their hand is being played, so they can't tip off the other players. */
+const hideLiveReasons = (log: Entry[], game: Game): Entry[] =>
+  game.street === "done" ? log : log.map((entry) => (entry.why && entry.hand === game.hand ? { ...entry, why: undefined } : entry));
+
+function saveFinishedHand(game: Game, config: Config, reasons: MoveReason[]) {
   fetch("/api/hands", {
     method: "POST",
     keepalive: true,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ gameId: game.id, hand: handRecord(game, config.playing ? 0 : -1) }),
+    body: JSON.stringify({ gameId: game.id, hand: handRecord(game, config.playing ? 0 : -1, reasons) }),
   }).catch(() => {}); // history is best-effort; the game goes on
 }
 
@@ -204,7 +221,7 @@ export default function PlayPage() {
     setLog((current) => appendToLog(current, previous, next, turn));
     const handJustFinished = previous !== null && previous.hand === next.hand && previous.street !== "done" && next.street === "done";
     if (cfg && handJustFinished) {
-      saveFinishedHand(next, cfg);
+      saveFinishedHand(next, cfg, handReasons(appendToLog(log, previous, next, turn), next));
     }
   };
   const restart = (config: Config) => {
@@ -316,7 +333,7 @@ export default function PlayPage() {
         if (request.signal.aborted) {
           return;
         }
-        const turn = { seat: game.turn, say: decision.say, error: decision.error };
+        const turn = { seat: game.turn, say: decision.say, why: decision.why, error: decision.error };
         commitFromEffect(game, act(game, legalize(game, decision.action)), turn);
       })
       .catch(() => {}); // aborted: settings changed, paused, or unmounted
@@ -479,7 +496,7 @@ export default function PlayPage() {
       )}
 
       {showStats && <StatsPanel game={game} labels={labels} />}
-      <LogPanel entries={log} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
+      <LogPanel entries={hideLiveReasons(log, game)} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
 
       {gameOver && (
         <div className="anim-fade fixed inset-0 z-40 grid place-items-center bg-black/60 p-4">
