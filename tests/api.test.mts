@@ -813,6 +813,27 @@ describe("friend tables", () => {
     assert.equal(player?.buyIn, 1000);
   });
 
+  test("chat and reactions: seated players only, before and during the game", async () => {
+    const lobby = (await createTable({ name: "Ana" })).body;
+    const said = await postTable<Acted>(lobby.code, ana, { op: "chat", text: "  hi\n all  " });
+    assert.equal(said.status, 200);
+    assert.deepEqual(said.body.view.chat, [{ id: 1, name: "Ana", seat: 0, text: "hi all" }]);
+    assert.deepEqual(said.body.view.bubbles, [{ seat: 0, text: "hi all", id: 1 }]);
+
+    const outsider = await postTable<Acted>(lobby.code, visitor, { op: "chat", text: "let me in" });
+    assert.equal(outsider.status, 403);
+    assert.deepEqual((await readTable(lobby.code, visitor)).body.chat, [], "only players at the table read the chat");
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "   " })).status, 400);
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "again" })).status, 429, "too soon after the last one");
+
+    const { code } = await headsUpTable();
+    const reacted = await postTable<Acted>(code, ben, { op: "react", emoji: "🔥" });
+    assert.equal(reacted.status, 200);
+    assert.deepEqual(reacted.body.view.chat, [], "reactions are not chat lines");
+    assert.deepEqual((await readTable(code, ana)).body.bubbles, [{ seat: 1, text: "🔥", id: 1 }]);
+    assert.equal((await postTable<Acted>(code, ana, { op: "react", emoji: "<script>" })).status, 400);
+  });
+
   test("unknown table codes are not found", async () => {
     for (const code of ["nothere1", "00000000", "ZZZZ%2e%2e"]) {
       const reply = await readTable(code);
