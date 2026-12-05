@@ -1,6 +1,6 @@
 // Strict turns for player-built agents: exactly which moves are legal, the briefing the agent gets, the answer
 // format it must use, and the check every answer goes through. Nothing is repaired: an answer is legal or rejected.
-import { act, houseBot, legal, legalize, newGame, startHand, tableLines, type Action, type Game, type Street } from "./poker.ts";
+import { MAX_WHY_CHARS, act, houseBot, legal, legalize, newGame, startHand, tableLines, type Action, type Game, type Street } from "./poker.ts";
 
 export type MoveName = "fold" | "check" | "call" | "bet" | "raise" | "all-in";
 
@@ -13,10 +13,10 @@ export type TurnOptions = {
   maxTo: number; // the largest total: all-in
 };
 
-export type Answer = { action: Action; say: string };
+export type Answer = { action: Action; say: string; why: string }; // why: the private reason, shown after the hand
 export type Verdict = { ok: true; answer: Answer } | { ok: false; reason: string };
 
-const ANSWER_FIELDS = ["action", "amount", "say"];
+const ANSWER_FIELDS = ["action", "amount", "say", "why"];
 const MAX_SAY_LENGTH = 120;
 const ONLY_THE_OBJECT = "Your answer must be only the JSON object, with nothing before or after it.";
 
@@ -85,6 +85,7 @@ export function answerSchema(options: TurnOptions): Record<string, unknown> {
         description: `For bet or raise: the total to put in this round, ${options.minTo} to ${options.maxTo}. Otherwise null.`,
       },
       say: { type: "string", description: `Short table talk, at most ${MAX_SAY_LENGTH} characters, or "" to stay quiet.` },
+      why: { type: "string", description: `Your private reason for this move in one short sentence, at most ${MAX_WHY_CHARS} characters. Shown only after the hand.` },
     },
     required: ANSWER_FIELDS,
     additionalProperties: false,
@@ -107,31 +108,38 @@ export function checkAnswer(options: TurnOptions, text: string): Verdict {
   const fields = parsed as Record<string, unknown>;
   const extraField = Object.keys(fields).find((field) => !ANSWER_FIELDS.includes(field));
   if (extraField) {
-    return reject(`Your answer has a field "${extraField}"; use only "action", "amount" and "say".`);
+    return reject(`Your answer has a field "${extraField}"; use only "action", "amount", "say" and "why".`);
   }
   const missingField = ANSWER_FIELDS.find((field) => !(field in fields));
   if (missingField) {
     return reject(`Your answer is missing "${missingField}".`);
   }
 
-  const { action, amount, say } = fields;
+  const { action, amount, say, why } = fields;
   if (typeof say !== "string") {
     return reject('"say" must be a string; use "" to stay quiet.');
   }
   if (say.length > MAX_SAY_LENGTH) {
     return reject(`"say" must be at most ${MAX_SAY_LENGTH} characters; yours has ${say.length}.`);
   }
+  if (typeof why !== "string") {
+    return reject('"why" must be a string: your reason for this move.');
+  }
+  if (why.length > MAX_WHY_CHARS) {
+    return reject(`"why" must be at most ${MAX_WHY_CHARS} characters; yours has ${why.length}.`);
+  }
+  const talk = { say, why: why.trim() };
   if (!isLegalMove(options, action)) {
     return reject(illegalMoveReason(action, options));
   }
 
   if (takesAmount(action)) {
-    return checkAmount(action, amount, options, say);
+    return checkAmount(action, amount, options, talk);
   }
   if (amount !== null) {
     return reject(`"amount" must be null when you ${action}.`);
   }
-  return accept(moveAction(action, options), say);
+  return accept(moveAction(action, options), talk);
 }
 
 function illegalMoveReason(action: unknown, options: TurnOptions): string {
@@ -150,7 +158,7 @@ function illegalMoveReason(action: unknown, options: TurnOptions): string {
   return `"${String(action)}" is not one of your options.`;
 }
 
-function checkAmount(move: MoveName, amount: unknown, options: TurnOptions, say: string): Verdict {
+function checkAmount(move: MoveName, amount: unknown, options: TurnOptions, talk: Talk): Verdict {
   if (typeof amount !== "number") {
     return reject(`A ${move} needs "amount": the total to put in this round, as a number.`);
   }
@@ -161,7 +169,7 @@ function checkAmount(move: MoveName, amount: unknown, options: TurnOptions, say:
   if (!inRange) {
     return reject(`You chose to ${move} ${amount}, but the amount must be between ${options.minTo} and ${options.maxTo}.`);
   }
-  return accept({ type: "raise", amount }, say);
+  return accept({ type: "raise", amount }, talk);
 }
 
 /** The engine action for a move that needs no amount. All-in is a raise to the most this player can bet. */
@@ -175,7 +183,9 @@ function moveAction(move: MoveName, options: TurnOptions): Action {
   throw new Error(`${move} needs an amount`);
 }
 
-const accept = (action: Action, say: string): Verdict => ({ ok: true, answer: { action, say } });
+type Talk = { say: string; why: string };
+
+const accept = (action: Action, talk: Talk): Verdict => ({ ok: true, answer: { action, ...talk } });
 
 const reject = (reason: string): Verdict => ({ ok: false, reason });
 
@@ -201,7 +211,7 @@ function answerFormatText(options: TurnOptions): string {
   const amount = canBetOrRaise
     ? `the total to put in this round (${options.minTo} to ${options.maxTo}) as a whole number for bet or raise, otherwise null`
     : "null";
-  return `Answer with only this JSON object: {"action": one of ${moves}, "amount": ${amount}, "say": short table talk (at most ${MAX_SAY_LENGTH} characters, or "")}`;
+  return `Answer with only this JSON object: {"action": one of ${moves}, "amount": ${amount}, "say": short table talk (at most ${MAX_SAY_LENGTH} characters, or ""), "why": your private reason for this move in one short sentence (at most ${MAX_WHY_CHARS} characters; shown only after the hand)}`;
 }
 
 /** The move to make without asking the model, when only one is legal (a check nobody can bet against). */
