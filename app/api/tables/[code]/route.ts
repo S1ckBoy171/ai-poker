@@ -1,11 +1,11 @@
 import { requireUser } from "@/lib/guard";
-import { dealFirstHand, errorResponse, joinTable, playerAction, readTable, standUp, type SeatAction } from "@/lib/tables";
+import { chat, dealFirstHand, errorResponse, joinTable, playerAction, readTable, standUp, type SeatAction } from "@/lib/tables";
 
 // Signed in to reach a table at all; a seat belongs to the account that took it, so it is found again from any device.
 const ACTION_TYPES = new Set<unknown>(["fold", "check", "call", "raise", "rebuy", "sitOut", "sitIn"]);
 const isActionType = (type: unknown): type is SeatAction["type"] => ACTION_TYPES.has(type);
 
-type TableRequest = { op?: unknown; name?: unknown; action?: { type?: unknown; amount?: unknown } };
+type TableRequest = { op?: unknown; name?: unknown; text?: unknown; emoji?: unknown; action?: { type?: unknown; amount?: unknown } };
 
 /** The table as you see it. Polled by every player; also applies turn timeouts and deals the next hand. */
 export async function GET(req: Request, ctx: RouteContext<"/api/tables/[code]">) {
@@ -21,7 +21,10 @@ export async function GET(req: Request, ctx: RouteContext<"/api/tables/[code]">)
   }
 }
 
-/** Body: { op: "join", name } | { op: "deal" } | { op: "stand" } | { op: "act", action: { type, amount? } } */
+/**
+ * Body: { op: "join", name } | { op: "deal" } | { op: "stand" } | { op: "act", action: { type, amount? } }
+ *     | { op: "chat", text } | { op: "react", emoji }
+ */
 export async function POST(req: Request, ctx: RouteContext<"/api/tables/[code]">) {
   const userId = await requireUser(req);
   if (userId instanceof Response) {
@@ -35,6 +38,12 @@ export async function POST(req: Request, ctx: RouteContext<"/api/tables/[code]">
     }
     if (body.op === "deal") {
       return Response.json({ view: await dealFirstHand(code, userId) });
+    }
+    if (body.op === "chat") {
+      return Response.json({ view: await chat(code, userId, { text: body.text }) });
+    }
+    if (body.op === "react") {
+      return Response.json({ view: await chat(code, userId, { emoji: body.emoji ?? "" }) });
     }
     if (body.op === "stand") {
       await standUp(code, userId);
