@@ -7,6 +7,7 @@ import { authClient } from "@/lib/auth-client";
 import { fetchJson } from "@/lib/fetch-json";
 import { playersReady, playersWithChips, type Game } from "@/lib/poker";
 import { play } from "@/lib/sound";
+import type { Reaction } from "@/lib/table-chat";
 import { seatChair } from "@/lib/table-shape";
 import type { SeatAction, TableView as View } from "@/lib/tables";
 import {
@@ -24,6 +25,7 @@ import {
   type LogEntry,
   type Timer,
 } from "../../table";
+import { ChatPanel } from "./chat-panel";
 
 const COLORS = ["#e8c27a", "#d97757", "#10a37f", "#7c7ff5", "#e05d8a", "#3fa7d6", "#9ccc65", "#ffb74d", "#ba68c8"];
 const MAX_SEATS = 9;
@@ -53,6 +55,9 @@ export function FriendTable() {
   const [copied, setCopied] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [readUpTo, setReadUpTo] = useState(0); // the newest message id seen with the chat open
   const [muted, toggleMute] = useMuted();
   const lastSeen = useRef("");
 
@@ -130,6 +135,38 @@ export function FriendTable() {
     }
   };
   const onAct = (action: SeatAction) => send({ op: "act", action });
+  /** Chat and reactions post on their own, so they never hold up the action buttons. */
+  const talk = async (body: { op: "chat"; text: string } | { op: "react"; emoji: Reaction }) => {
+    try {
+      const reply = await fetchJson<{ view: View }>(`/api/tables/${code}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      show(reply.view);
+      setChatError("");
+      return true;
+    } catch (e) {
+      setChatError((e as Error).message);
+      return false;
+    }
+  };
+  const onSay = (text: string) => talk({ op: "chat", text });
+  const onReact = (emoji: Reaction) => void talk({ op: "react", emoji });
+  const toggleChat = () => {
+    if (showChat) {
+      setReadUpTo(view?.chat.at(-1)?.id ?? 0); // everything up to now was on screen
+    } else {
+      setShowStats(false); // they open in the same corner
+    }
+    setShowChat(!showChat);
+  };
+  const toggleStats = () => {
+    if (!showStats && showChat) {
+      toggleChat();
+    }
+    setShowStats(!showStats);
+  };
   const askToStand = () => {
     setStandError("");
     setStanding(true);
@@ -190,6 +227,8 @@ export function FriendTable() {
   const game = view.game;
   const me = view.you;
   const labels = view.names.map((seatName, seat) => (seat === me ? "You" : seatName));
+  const seatColor = (seat: number) => colorFor(seat, view.names.length);
+  const unread = !showChat && view.chat.some((message) => message.id > readUpTo && message.seat !== me);
   const tick = () => {
     if (!muted) {
       play("tick");
@@ -271,6 +310,7 @@ export function FriendTable() {
           )}
           {me !== view.host && <p className="text-cream/75">Waiting for {view.names[view.host]} to deal…</p>}
         </div>
+        <ChatPanel messages={view.chat} me={me} colorOf={seatColor} onSay={onSay} onReact={onReact} error={chatError} className="mt-8" />
         <button onClick={askToStand} className="mt-6 text-sm text-cream/70 underline hover:text-cream">
           Stand up and leave
         </button>
@@ -288,7 +328,8 @@ export function FriendTable() {
   // One player has every chip: the game is over unless someone rebuys (then the next hand deals itself).
   const gameOver = handOver && playersWithChips(game) < 2;
   const waitingForAway = handOver && !gameOver && playersReady(game) < 2;
-  const colors = labels.map((_, seat) => colorFor(seat, labels.length));
+  const colors = labels.map((_, seat) => seatColor(seat));
+  const bubbles = new Map(view.bubbles.map((bubble) => [bubble.seat, bubble.text]));
   const winnerSeat = game.players.findIndex((player) => player.stack > 0);
   const status = error || (waitingForAway && "Waiting for players who are away to come back.") || (away && "You're sitting out. You won't be dealt in until you're back.");
 
@@ -305,7 +346,11 @@ export function FriendTable() {
       >
         <HeaderButton label={copied ? "Invite link copied" : "Copy invite link"} icon="link" onClick={copyInvite} />
         <HeaderButton label={muted ? "Turn sound on" : "Mute sound"} icon={muted ? "muted" : "sound"} onClick={toggleMute} />
-        <HeaderButton label="Who's up" icon="stats" onClick={() => setShowStats(!showStats)} pressed={showStats} />
+        <span className="relative">
+          <HeaderButton label={unread ? "Chat, new messages" : "Chat"} icon="chat" onClick={toggleChat} pressed={showChat} />
+          {unread && <span aria-hidden className="pointer-events-none absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-[#c4202c] ring-2 ring-wine" />}
+        </span>
+        <HeaderButton label="Who's up" icon="stats" onClick={toggleStats} pressed={showStats} />
         <HeaderButton
           label={away ? "I'm back" : "Sit out"}
           icon={away ? "play" : "pause"}
@@ -328,6 +373,7 @@ export function FriendTable() {
           colors={colors}
           thinking={!handOver && game.turn !== me ? { seat: game.turn } : undefined}
           timer={timer}
+          bubbles={bubbles}
         />
       </section>
 
@@ -348,6 +394,17 @@ export function FriendTable() {
       )}
 
       {showStats && <StatsPanel game={game} labels={labels} />}
+      {showChat && (
+        <ChatPanel
+          messages={view.chat}
+          me={me}
+          colorOf={seatColor}
+          onSay={onSay}
+          onReact={onReact}
+          error={chatError}
+          className="anim-rise fixed right-3 top-16 z-30 w-[min(22rem,calc(100vw-1.5rem))] sm:right-6"
+        />
+      )}
       <LogPanel entries={logEntriesFor(game)} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
 
       {gameOver && !standing && (

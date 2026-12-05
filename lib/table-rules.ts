@@ -1,6 +1,7 @@
 // Friend-table rules that need no database: who sits where, who hosts, and the steps the clock takes for players
 // who don't act (a turn running out, sitting out the away, the next deal). lib/tables.ts stores the result.
 import { act, legalize, playersReady, removePlayer, startHand, type Game } from "./poker.ts";
+import type { ChatLine } from "./table-chat.ts";
 
 export const TURN_MS = 30_000; // time to act before an automatic check (or fold)
 export const NEXT_HAND_MS = 5_000; // everyone sees the result before the next deal
@@ -24,6 +25,7 @@ export type TableData = {
   // Never stored: the hand that just ended, and who sat in each seat, kept from before anyone who stood up leaves so
   // it can be saved to everyone's history as played (lib/tables.ts takes it off before the write).
   endedHand?: { game: Game; userIds: string[] };
+  chat?: ChatLine[]; // table chat and recent reactions, oldest first (see lib/table-chat.ts); missing on older tables
 };
 
 export const seatOf = (table: TableData, userId: string) => table.seats.findIndex((seat) => seat.userId === userId);

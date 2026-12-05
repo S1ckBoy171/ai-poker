@@ -1,9 +1,22 @@
 "use client";
 
-// "Start Match with Bots": who plays, the API keys the bots may use, and the bots at the table.
+// "Bots": who plays, the API keys the bots may use, and the bots at the table.
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useState, type FormEvent } from "react";
-import { EFFORTS, MAX_SEATS, PROVIDERS, PROVIDER_IDS, guessProvider, type Agent, type Config, type ModelOption, type Provider } from "@/lib/config";
+import type { AgentSummary } from "@/lib/built-agents";
+import {
+  DEFAULT_AGENT_TURN_SECONDS,
+  EFFORTS,
+  MAX_SEATS,
+  PROVIDERS,
+  PROVIDER_IDS,
+  TURN_SECONDS,
+  guessProvider,
+  type Agent,
+  type Config,
+  type ModelOption,
+  type Provider,
+} from "@/lib/config";
 import { fetchJson } from "@/lib/fetch-json";
 import { defaultModel, fitToKeys, numberRepeats, seatNameFor, type BotChoice, type Catalog } from "@/lib/match-bots";
 import type { SettingsResponse } from "./api/settings/route";
@@ -63,17 +76,23 @@ export function MatchSetup() {
           </button>
         </div>
       </div>
-      {opponents === "you" && <PlayAgainstBots />}
-      {opponents === "your-agent" && (
-        <div className="mt-8 grid min-h-48 place-items-center rounded-2xl border border-dashed border-gold/25 text-cream/50">
-          Coming soon
-        </div>
-      )}
+      <PlayAgainstBots agentPlays={opponents === "your-agent"} />
     </>
   );
 }
 
-function PlayAgainstBots() {
+/** "1 m 30 s" style labels for the turn-time choices. */
+function turnTimeLabel(seconds: number): string {
+  if (seconds < 60) {
+    return `${seconds} s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes}.5 min` : `${minutes} min`;
+}
+
+/** The match form. With `agentPlays`, one of your saved agents takes seat 1 instead of you. */
+function PlayAgainstBots({ agentPlays }: { agentPlays: boolean }) {
   const router = useRouter();
   const [cfg, setCfg] = useState<Config | null>(null);
   const [hints, setHints] = useState<Record<string, string>>({}); // provider -> masked saved key
@@ -83,10 +102,15 @@ function PlayAgainstBots() {
   const [loadError, setLoadError] = useState("");
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
+  const [savedAgents, setSavedAgents] = useState<AgentSummary[] | null>(null); // null while loading
+  const [agentsError, setAgentsError] = useState("");
+  const [agentId, setAgentId] = useState("");
+  const [turnSeconds, setTurnSeconds] = useState(DEFAULT_AGENT_TURN_SECONDS);
 
   const catalog = catalogOf(rows);
   const shownBots = bots.slice(0, botCount).map((bot) => fitToKeys(bot, catalog));
   const providers = [...catalog.keys()];
+  const myAgent = savedAgents?.find((agent) => agent.id === agentId) ?? savedAgents?.[0];
 
   /** Check a key with its provider and load the models it can use. An empty key checks the saved one. */
   const checkKey = async (provider: Provider, key: string) => {
@@ -131,6 +155,12 @@ function PlayAgainstBots() {
         savedProviders.forEach((provider) => checkSavedKey(provider));
       })
       .catch((e) => setLoadError(`Could not load your saved settings: ${e.message}`));
+    fetchJson<{ agents: AgentSummary[] }>("/api/agents")
+      .then(({ agents }) => setSavedAgents(agents))
+      .catch((e) => {
+        setSavedAgents([]);
+        setAgentsError(`Could not load your agents: ${e.message}`);
+      });
   }, []);
 
   const updateRow = (index: number, patch: Partial<KeyRow>) => {
@@ -186,9 +216,14 @@ function PlayAgainstBots() {
   };
 
   const everyBotHasModel = shownBots.every((bot) => catalog.has(bot.provider) && bot.model.trim() !== "");
-  const canStart = cfg !== null && providers.length > 0 && everyBotHasModel && !starting;
+  const agentReady = !agentPlays || (myAgent !== undefined && catalog.has(myAgent.provider));
+  const canStart = cfg !== null && providers.length > 0 && everyBotHasModel && agentReady && !starting;
   let startHint = "";
-  if (providers.length === 0) {
+  if (agentPlays && !myAgent) {
+    startHint = "Build and save an agent first, in Build Your Agent.";
+  } else if (agentPlays && myAgent && !catalog.has(myAgent.provider)) {
+    startHint = `Your agent uses ${PROVIDERS[myAgent.provider].label}: check a key for it.`;
+  } else if (providers.length === 0) {
     startHint = "Check a key first: the bots can only use models your keys can use.";
   } else if (!everyBotHasModel) {
     startHint = "Give every bot a model.";
@@ -200,7 +235,10 @@ function PlayAgainstBots() {
     }
     setStarting(true);
     setStartError("");
-    const names = numberRepeats(shownBots.map((bot) => bot.name.trim() || seatNameFor(bot.model, undefined)));
+    const botNames = shownBots.map((bot) => bot.name.trim() || seatNameFor(bot.model, undefined));
+    const seatedAgent = agentPlays ? myAgent : undefined;
+    // your agent's name counts too, so no bot shares it
+    const names = seatedAgent ? numberRepeats([seatedAgent.name, ...botNames]).slice(1) : numberRepeats(botNames);
     const agents = cfg.agents.map((agent, seat) => {
       const bot = shownBots[seat - 1];
       if (seat === 0 || !bot) {
@@ -208,7 +246,10 @@ function PlayAgainstBots() {
       }
       return { name: names[seat - 1], provider: bot.provider, model: bot.model.trim(), effort: bot.effort };
     });
-    const config: Config = { ...cfg, seats: botCount + 1, playing: true, agents };
+    const playingAgent = seatedAgent
+      ? { id: seatedAgent.id, name: seatedAgent.name, provider: seatedAgent.provider, turnSeconds }
+      : null;
+    const config: Config = { ...cfg, seats: botCount + 1, playing: true, myAgent: playingAgent, agents };
     // The bots use these provider keys: clear per-seat keys so they can't override them.
     const keys: KeyEdits = {};
     for (let seat = 1; seat <= MAX_BOTS; seat++) {
@@ -239,6 +280,16 @@ function PlayAgainstBots() {
 
   return (
     <>
+      {agentPlays && (
+        <MyAgentPicker
+          agents={savedAgents}
+          error={agentsError}
+          chosen={myAgent}
+          onChoose={setAgentId}
+          turnSeconds={turnSeconds}
+          onTurnSeconds={setTurnSeconds}
+        />
+      )}
       <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
         <section aria-labelledby="keys-title">
           <h2 id="keys-title" className="font-display text-2xl tracking-wide text-white">
@@ -274,7 +325,11 @@ function PlayAgainstBots() {
           <h2 id="bots-title" className="font-display text-2xl tracking-wide text-white">
             2 · BOTS
           </h2>
-          <p className="mt-1 text-sm text-cream/70">You sit in seat 1. How many bots do you want to play against?</p>
+          <p className="mt-1 text-sm text-cream/70">
+            {agentPlays
+              ? "Your agent sits in seat 1. How many bots should it play against?"
+              : "You sit in seat 1. How many bots do you want to play against?"}
+          </p>
           <div className="seg seg-compact mt-3" role="group" aria-label="Number of bots">
             {BOT_COUNTS.map((count) => (
               <button key={count} type="button" aria-pressed={botCount === count} onClick={() => setBotCount(count)}>
@@ -317,6 +372,69 @@ function PlayAgainstBots() {
         </button>
       </div>
     </>
+  );
+}
+
+type MyAgentPickerProps = {
+  agents: AgentSummary[] | null; // null while loading
+  error: string;
+  chosen: AgentSummary | undefined;
+  onChoose: (id: string) => void;
+  turnSeconds: number;
+  onTurnSeconds: (seconds: number) => void;
+};
+
+/** Which of your saved agents plays seat 1, and how long it has for each turn. */
+function MyAgentPicker({ agents, error, chosen, onChoose, turnSeconds, onTurnSeconds }: MyAgentPickerProps) {
+  let body;
+  if (error) {
+    body = (
+      <p role="alert" className="mt-3 text-sm text-red-200">
+        {error}
+      </p>
+    );
+  } else if (!agents) {
+    body = <p className="mt-3 text-sm text-cream/60">Loading your agents…</p>;
+  } else if (!agents.length) {
+    body = <p className="mt-3 text-sm text-cream/70">You have no saved agents yet. Build one in the Build Your Agent tab, then come back.</p>;
+  } else {
+    body = (
+      <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <label className="flex items-center gap-2 text-sm">
+          Agent
+          <select aria-label="Your agent" className="field" value={chosen?.id ?? ""} onChange={(e) => onChoose(e.target.value)}>
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name} · {agent.model}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          Turn time
+          <div className="seg seg-compact" role="group" aria-label="Turn time">
+            {TURN_SECONDS.map((seconds) => (
+              <button key={seconds} type="button" aria-pressed={turnSeconds === seconds} onClick={() => onTurnSeconds(seconds)}>
+                {turnTimeLabel(seconds)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <section aria-labelledby="my-agent-title" className="mt-8">
+      <h2 id="my-agent-title" className="font-display text-2xl tracking-wide text-white">
+        YOUR AGENT
+      </h2>
+      <p className="mt-1 text-sm text-cream/70">
+        It plays your seat under the strict rules: a wrong answer is sent back to it until it answers legally or its
+        turn time runs out, then it checks or folds. It uses your saved key for its provider, and it can make up to 20
+        calls a turn.
+      </p>
+      {body}
+    </section>
   );
 }
 

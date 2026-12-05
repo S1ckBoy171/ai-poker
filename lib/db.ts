@@ -3,6 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { AGENT_LIMIT, type AgentInput, type AgentLayout, type AgentSummary, type SavedAgent } from "./built-agents";
 import { normalize, type Config, type Effort, type Provider } from "./config";
 import { PrismaClient, type Prisma } from "./generated/prisma/client";
+import { decryptKey, encryptKey } from "./key-crypto";
 import type { HandRecord } from "./poker";
 
 // One client per process; dev hot reload would otherwise open a new pool on every edit.
@@ -10,7 +11,32 @@ const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 export const prisma = (globalForPrisma.prisma ??= new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
 }));
-// ponytail: keys stored in plaintext; encrypt at rest before running this anywhere shared
+
+type KeyRow = { userId: string; id: string; key: string };
+
+/** A saved key row in plaintext (see lib/key-crypto.ts); undefined when it can't be decrypted. */
+const plainKey = (row: KeyRow | null | undefined) => (row ? decryptKey(row.key, row.userId, row.id) : undefined);
+
+/**
+ * Encrypt keys saved before encryption came in, once per server process, before the first key is read. Each row is
+ * only rewritten if it still holds the same plaintext, so a key saved meanwhile is left alone.
+ */
+let legacyKeysEncrypted: Promise<void> | undefined;
+function encryptLegacyKeys(): Promise<void> {
+  legacyKeysEncrypted ??= (async () => {
+    const rows = await prisma.apiKey.findMany({ where: { NOT: { key: { startsWith: "v1." } } } });
+    for (const row of rows) {
+      await prisma.apiKey.updateMany({
+        where: { userId: row.userId, id: row.id, key: row.key },
+        data: { key: encryptKey(row.key, row.userId, row.id) },
+      });
+    }
+  })().catch((error) => {
+    legacyKeysEncrypted = undefined; // try again on the next read
+    console.error("Could not encrypt saved API keys:", error);
+  });
+  return legacyKeysEncrypted;
+}
 
 export async function getConfig(userId: string): Promise<Config> {
   const row = await prisma.settings.findUnique({ where: { userId } });
@@ -18,8 +44,8 @@ export async function getConfig(userId: string): Promise<Config> {
 }
 
 export async function getKey(userId: string, id: string): Promise<string | undefined> {
-  const row = await prisma.apiKey.findUnique({ where: { userId_id: { userId, id } } });
-  return row?.key;
+  await encryptLegacyKeys();
+  return plainKey(await prisma.apiKey.findUnique({ where: { userId_id: { userId, id } } }));
 }
 
 /** A key typed into the request (trimmed, at most 400 characters), or else this account's saved key for the provider. */
@@ -30,17 +56,24 @@ export async function typedOrSavedKey(userId: string, provider: string, typed: u
 
 /** The seat's own key if it has one, else the provider key - both from this account only. */
 export async function getAgentKey(userId: string, seat: number, provider: string): Promise<string | undefined> {
+  await encryptLegacyKeys();
   const seatKeyId = `seat:${seat}`;
   const rows = await prisma.apiKey.findMany({ where: { userId, id: { in: [seatKeyId, provider] } } });
-  const seatKey = rows.find((row) => row.id === seatKeyId);
-  const providerKey = rows.find((row) => row.id === provider);
-  return (seatKey ?? providerKey)?.key;
+  const seatKey = plainKey(rows.find((row) => row.id === seatKeyId));
+  const providerKey = plainKey(rows.find((row) => row.id === provider));
+  return seatKey ?? providerKey;
 }
 
-/** Which keys this account has set, as masked hints - raw keys never leave the server. */
+/** Which keys this account has set, as masked hints - raw keys never leave the server. A key that can't be decrypted shows as unreadable. */
 export async function keyHints(userId: string): Promise<Record<string, string>> {
+  await encryptLegacyKeys();
   const rows = await prisma.apiKey.findMany({ where: { userId } });
-  return Object.fromEntries(rows.map((row) => [row.id, `••••${row.key.slice(-4)}`]));
+  return Object.fromEntries(
+    rows.map((row) => {
+      const plain = plainKey(row);
+      return [row.id, plain === undefined ? "unreadable, save it again" : `••••${plain.slice(-4)}`];
+    }),
+  );
 }
 
 /** Save this account's config (if given) and key edits atomically; a null key deletes it. */
@@ -53,10 +86,11 @@ export async function saveSettings(userId: string, config: Config | undefined, k
     if (key === null) {
       return prisma.apiKey.deleteMany({ where: { userId, id } });
     }
+    const stored = encryptKey(key, userId, id);
     return prisma.apiKey.upsert({
       where: { userId_id: { userId, id } },
-      create: { userId, id, key },
-      update: { key },
+      create: { userId, id, key: stored },
+      update: { key: stored },
     });
   });
   await prisma.$transaction([...configWrites, ...keyWrites]);

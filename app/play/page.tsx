@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { authClient } from "@/lib/auth-client";
-import { AI_CALL_MS, PROVIDERS, type Config } from "@/lib/config";
+import { AI_CALL_MS, PROVIDERS, type Config, type MyAgent } from "@/lib/config";
 import { fetchJson } from "@/lib/fetch-json";
 import {
   act,
@@ -17,9 +17,15 @@ import {
   startHand,
   type Action,
   type AgentReply,
+  viewFor,
   type Game,
+  type MoveReason,
 } from "@/lib/poker";
+import type { StrictTurnResult } from "@/lib/strict-turn";
+import { timeoutMove, turnOptions } from "@/lib/turn-rules";
 import { play } from "@/lib/sound";
+import { NO_SPEND, addSpend, describeSpend, spendCost, type Spend, type Usage } from "@/lib/usage";
+import type { AgentTurnResponse } from "../api/agent/route";
 import type { SettingsResponse } from "../api/settings/route";
 import { SettingsModal, type KeyEdits } from "../settings";
 import {
@@ -38,10 +44,13 @@ import {
 } from "../table";
 import { Icon } from "../ui";
 
-type Entry = LogEntry & { hand: number; seat?: number };
-type Decision = AgentReply & { error?: string };
+type Entry = LogEntry & { hand: number; seat?: number; line?: number }; // line: the action's index in that hand's history
+type Decision = AgentReply & { error?: string; usage?: Usage };
 /** Who just acted, and what came with it, for the table log. */
-type TurnNote = { seat?: number; say?: string; error?: string };
+type TurnNote = { seat?: number; say?: string; why?: string; error?: string };
+/** What AI turns have cost: in the hand being played, and in the whole match. */
+type MatchSpend = { hand: Spend; match: Spend };
+const NO_MATCH_SPEND: MatchSpend = { hand: NO_SPEND, match: NO_SPEND };
 
 const IDLE_MS = 5 * 60_000; // while you play: no clicks/keys for this long = you're away, stop paying for AI turns
 const WATCH_HANDS = 100; // an AI vs AI match stops after this many hands, until you choose to keep watching
@@ -54,32 +63,37 @@ const YOUR_COLOR = "#e8c27a";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const isHuman = (config: Config, seat: number) => config.playing && seat === 0;
+/** Your seat (seat 1) is played by your saved agent when one is chosen, otherwise by you. */
+const myAgentAt = (config: Config, seat: number): MyAgent | null => (config.playing && seat === 0 ? config.myAgent : null);
+
+const isHuman = (config: Config, seat: number) => config.playing && seat === 0 && !config.myAgent;
 
 /**
- * Only a table you sit at can be paused. When you watch the AIs play each other (an AI vs AI match), nobody's turn
- * waits on you, so the match runs on, stopping only every WATCH_HANDS hands for you to choose to keep watching.
+ * Only a table you sit at yourself can be paused. When only AIs play (you watch, or your agent plays for you),
+ * nobody's turn waits on you, so the match runs on, stopping only every WATCH_HANDS hands for you to choose to
+ * keep watching.
  */
-const canPause = (config: Config) => config.playing;
+const canPause = (config: Config) => isHuman(config, 0);
 
 /** Names at the table; you are "Human", because "You" would read as the AI itself in its prompts. */
 function seatNames(config: Config) {
   const names: string[] = [];
   for (let seat = 0; seat < config.seats; seat++) {
-    names.push(isHuman(config, seat) ? "Human" : config.agents[seat].name);
+    const name = isHuman(config, seat) ? "Human" : (myAgentAt(config, seat)?.name ?? config.agents[seat].name);
+    names.push(name);
   }
   return names;
 }
 
 /** The settings that need a new game when they change. */
-const tableShape = (config: Config) => [config.seats, config.stack, config.bb, config.playing].join("|");
+const tableShape = (config: Config) => [config.seats, config.stack, config.bb, config.playing, config.myAgent?.id ?? ""].join("|");
 
 const freshGame = (config: Config) => startHand(newGame(seatNames(config), config.stack, config.bb));
 
 const isGameOver = (game: Game, config: Config) => game.street === "done" && !config.rebuy && playersWithChips(game) < 2;
 
 /** The match in progress, kept in this browser per account, so a reload or a reopened tab carries on with it. */
-type SavedMatch = { shape: string; game: Game; log: Entry[] };
+type SavedMatch = { shape: string; game: Game; log: Entry[]; spend?: MatchSpend };
 const savedMatchKey = (userId: string) => `agent-holdem-match:${userId}`;
 
 function readSavedMatch(userId: string, config: Config): SavedMatch | null {
@@ -134,12 +148,16 @@ function appendToLog(log: Entry[], previous: Game | null, next: Game, turn: Turn
   if (turn.error && lastErrorForSeat !== turn.error) {
     added.push({ id: ++id, hand: next.hand, seat: turn.seat, text: turn.error, kind: "error" });
   }
-  const newLines = next.history.slice(newHand ? 0 : previous.history.length);
-  newLines.forEach((text, k) => {
+  const firstNewLine = newHand ? 0 : previous.history.length;
+  next.history.slice(firstNewLine).forEach((text, k) => {
     const entry: Entry = { id: ++id, hand: next.hand, text };
     if (k === 0) {
       entry.seat = turn.seat; // the first new line is the action that seat just took
       entry.say = turn.say;
+      if (turn.why) {
+        entry.why = turn.why;
+        entry.line = firstNewLine;
+      }
     }
     added.push(entry);
   });
@@ -149,7 +167,7 @@ function appendToLog(log: Entry[], previous: Game | null, next: Game, turn: Turn
 /** Ask the seat's AI for its move; if that fails, the house bot moves for it (unless the request was cancelled). */
 async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   try {
-    const { text } = await fetchJson<{ text: string }>("/api/agent", {
+    const { text, usage } = await fetchJson<AgentTurnResponse>("/api/agent", {
       method: "POST",
       signal: AbortSignal.any([signal, AbortSignal.timeout(AI_CALL_MS + AI_REPLY_GRACE_MS)]),
       headers: { "Content-Type": "application/json" },
@@ -157,9 +175,11 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
     });
     const reply = parseReply(text);
     if (!reply) {
-      throw new Error(`unreadable reply "${String(text).slice(0, 60)}"`);
+      // the call was still paid for, so its usage stays with the house bot's move
+      const name = game.players[game.turn].name;
+      return { action: houseBot(game), usage, error: `${name}: unreadable reply "${String(text).slice(0, 60)}" - house bot is playing for them.` };
     }
-    return reply;
+    return { ...reply, usage };
   } catch (e) {
     if (signal.aborted) {
       throw e;
@@ -169,8 +189,56 @@ async function decide(game: Game, signal: AbortSignal): Promise<Decision> {
   }
 }
 
-function saveFinishedHand(game: Game, config: Config) {
-  const hand = handRecord(game, config.playing ? 0 : -1);
+/** Why a strict turn ended without a clean answer, for the table log; nothing when the agent answered first time. */
+function turnTrouble(result: StrictTurnResult, name: string): string | undefined {
+  const rejected = result.attempts.filter((attempt) => attempt.verdict !== "accepted");
+  if (result.end === "answered" || result.end === "only move") {
+    if (!rejected.length) {
+      return undefined;
+    }
+    const last = rejected.at(-1)?.reason ?? "";
+    return `${name}: ${rejected.length} answer${rejected.length > 1 ? "s" : ""} rejected before a legal move (last: ${last})`;
+  }
+  return `${name}: ${result.message}`;
+}
+
+/**
+ * Your saved agent plays your seat under the strict-turn rules: the server gets the hand as that seat sees it, and
+ * asks the agent until it answers legally or its turn time runs out. With no move (a key problem, or the server
+ * can't be reached), it checks if that is free and otherwise folds, like a player whose clock runs out.
+ */
+async function decideForMyAgent(game: Game, agent: MyAgent, signal: AbortSignal): Promise<Decision> {
+  const fallback = timeoutMove(turnOptions(game));
+  try {
+    const result = await fetchJson<StrictTurnResult>(`/api/agents/${encodeURIComponent(agent.id)}/turn`, {
+      method: "POST",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(agent.turnSeconds * 1000 + AI_REPLY_GRACE_MS)]),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game: viewFor(game, game.turn), turnSeconds: agent.turnSeconds }),
+    });
+    return { action: result.move ?? fallback, say: result.say, why: result.why || undefined, error: turnTrouble(result, agent.name) };
+  } catch (e) {
+    if (signal.aborted) {
+      throw e;
+    }
+    return { action: fallback, error: `${agent.name}: ${(e as Error).message} - ${fallback.type} this turn.` };
+  }
+}
+
+/** The AIs' reasons for their moves in this game's current hand, from the table log. */
+function handReasons(log: Entry[], game: Game): MoveReason[] {
+  return log.flatMap(({ hand, seat, line, why }) => {
+    const isReason = hand === game.hand && why && line !== undefined && seat !== undefined;
+    return isReason ? [{ line, name: game.players[seat].name, why }] : [];
+  });
+}
+
+/** Reasons stay hidden while their hand is being played, so they can't tip off the other players. */
+const hideLiveReasons = (log: Entry[], game: Game): Entry[] =>
+  game.street === "done" ? log : log.map((entry) => (entry.why && entry.hand === game.hand ? { ...entry, why: undefined } : entry));
+
+function saveFinishedHand(game: Game, config: Config, reasons: MoveReason[], spend: Spend) {
+  const hand = { ...handRecord(game, config.playing ? 0 : -1, reasons), spend };
   // Each bot's model, for the per-model stats on the history page.
   hand.players = hand.players.map((player) => {
     const seat = player.seat ?? -1;
@@ -194,6 +262,7 @@ export default function PlayPage() {
   const [turnAt, setTurnAt] = useState(0); // when the current turn started
   const [now, setNow] = useState(0);
   const [log, setLog] = useState<Entry[]>([]);
+  const [spend, setSpend] = useState<MatchSpend>(NO_MATCH_SPEND);
   const [paused, setPaused] = useState<string | null>(null); // why the game is paused ("" = by hand), null = running
   const [watchFrom, setWatchFrom] = useState(0); // an AI vs AI match: the first hand of this stretch of watching
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -203,14 +272,29 @@ export default function PlayPage() {
   const [loadError, setLoadError] = useState("");
   const lastActive = useRef(0);
 
-  /** Every game change goes through here: table log, turn clock, and saving finished hands. */
-  const commit = (previous: Game | null, next: Game, turn: TurnNote = {}) => {
+  /** Every game change goes through here: table log, turn clock, AI spend, and saving finished hands. */
+  const commit = (previous: Game | null, next: Game, turn: TurnNote = {}, usage?: Usage) => {
     setGame(next);
     setTurnAt(Date.now());
-    setLog((current) => appendToLog(current, previous, next, turn));
-    const handJustFinished = previous !== null && previous.hand === next.hand && previous.street !== "done" && next.street === "done";
+    const newHand = !previous || previous.hand !== next.hand;
+    let handSpend = newHand ? NO_SPEND : spend.hand;
+    let matchSpend = previous ? spend.match : NO_SPEND;
+    if (usage) {
+      handSpend = addSpend(handSpend, usage);
+      matchSpend = addSpend(matchSpend, usage);
+    }
+    setSpend({ hand: handSpend, match: matchSpend });
+    const handJustFinished = previous !== null && !newHand && previous.street !== "done" && next.street === "done";
+    setLog((current) => {
+      const log = appendToLog(current, previous, next, turn);
+      if (!handJustFinished || !handSpend.calls) {
+        return log;
+      }
+      const id = (log.at(-1)?.id ?? 0) + 1;
+      return [...log, { id, hand: next.hand, text: `AI spend this hand: ${describeSpend(handSpend)}`, kind: "spend" as const }].slice(-LOG_LIMIT);
+    });
     if (cfg && handJustFinished) {
-      saveFinishedHand(next, cfg);
+      saveFinishedHand(next, cfg, handReasons(appendToLog(log, previous, next, turn), next), handSpend);
     }
   };
   const restart = (config: Config) => {
@@ -256,6 +340,7 @@ export default function PlayPage() {
         setWatchFrom(saved.game.hand);
         setGame(saved.game);
         setLog(saved.log);
+        setSpend(saved.spend ?? NO_MATCH_SPEND);
         setTurnAt(Date.now()); // whoever is to act gets a fresh clock
       })
       .catch((e) => setLoadError(`Could not load settings: ${e.message}`));
@@ -264,9 +349,9 @@ export default function PlayPage() {
   // Keep the match in this browser after every change, so a reload or a reopened tab resumes it.
   useEffect(() => {
     if (userId && cfg && game) {
-      writeSavedMatch(userId, { shape: tableShape(cfg), game, log });
+      writeSavedMatch(userId, { shape: tableShape(cfg), game, log, spend });
     }
-  }, [userId, cfg, game, log]);
+  }, [userId, cfg, game, log, spend]);
 
   // Seated at a match, you leave with the Stand button only.
   useLeaveGuard(!!game && !standing, () => setStanding(true));
@@ -301,7 +386,7 @@ export default function PlayPage() {
           return;
         }
         const handsWatched = game.hand - watchFrom + 1;
-        if (!cfg.playing && handsWatched >= WATCH_HANDS) {
+        if (!canPause(cfg) && handsWatched >= WATCH_HANDS) {
           setPaused(`${WATCH_HANDS} hands played. Resume to keep watching (every AI turn is a paid call)`);
           return;
         }
@@ -315,15 +400,17 @@ export default function PlayPage() {
     }
     const request = new AbortController();
     const startedAt = Date.now();
-    decide(game, request.signal)
+    const myAgent = myAgentAt(cfg, game.turn);
+    const decision = myAgent ? decideForMyAgent(game, myAgent, request.signal) : decide(game, request.signal);
+    decision
       .then(async (decision) => {
         const elapsed = Date.now() - startedAt;
         await sleep(Math.max(0, MIN_AI_TURN_MS[cfg.speed] - elapsed));
         if (request.signal.aborted) {
           return;
         }
-        const turn = { seat: game.turn, say: decision.say, error: decision.error };
-        commitFromEffect(game, act(game, legalize(game, decision.action)), turn);
+        const turn = { seat: game.turn, say: decision.say, why: decision.why, error: decision.error };
+        commitFromEffect(game, act(game, legalize(game, decision.action)), turn, decision.usage);
       })
       .catch(() => {}); // aborted: settings changed, paused, or unmounted
     return () => request.abort();
@@ -348,8 +435,9 @@ export default function PlayPage() {
     return () => clearInterval(clock);
   }, [ticking]);
 
-  const me = cfg?.playing ? 0 : -1;
-  useTableSounds(game, me, muted);
+  const me = cfg?.playing ? 0 : -1; // your seat, whether you or your agent plays it
+  const humanSeat = cfg && isHuman(cfg, 0) ? 0 : -1;
+  useTableSounds(game, humanSeat, muted); // no "your turn" chime when your agent is the one to act
 
   if (!cfg || !game) {
     return <main className="grid min-h-dvh place-items-center px-4 text-center font-display text-2xl text-gold">{loadError || "Shuffling…"}</main>;
@@ -393,8 +481,9 @@ export default function PlayPage() {
     setGame({ ...game, players });
   };
 
+  const yourAgent = myAgentAt(cfg, 0);
   const labels = game.players.map((player, seat) => (isHuman(cfg, seat) ? "You" : player.name));
-  const colors = game.players.map((_, seat) => (isHuman(cfg, seat) ? YOUR_COLOR : PROVIDERS[cfg.agents[seat].provider].color));
+  const colors = game.players.map((_, seat) => (seat === me ? YOUR_COLOR : PROVIDERS[cfg.agents[seat].provider].color));
   const myTurn = isHuman(cfg, game.turn) && paused === null;
   const aiTurn = game.turn >= 0 && !isHuman(cfg, game.turn);
   const thinkingSecs = Math.floor(Math.max(0, now - turnAt) / 1000);
@@ -427,6 +516,8 @@ export default function PlayPage() {
         status={
           <>
             Hand #{game.hand} · Blinds {game.sb}/{game.bb}
+            {yourAgent && <> · {yourAgent.name} plays for you</>}
+            {spend.match.calls > 0 && <span title={`AI spend this match: ${describeSpend(spend.match)}`}> · AI {spendCost(spend.match)}</span>}
           </>
         }
       >
@@ -485,7 +576,14 @@ export default function PlayPage() {
       )}
 
       {showStats && <StatsPanel game={game} labels={labels} />}
-      <LogPanel entries={log} open={showLog} onToggle={() => setShowLog(!showLog)} hidden={myTurn} yourTurn={yourTurnLine(game, me)} />
+      <LogPanel
+        entries={hideLiveReasons(log, game)}
+        open={showLog}
+        onToggle={() => setShowLog(!showLog)}
+        hidden={myTurn}
+        yourTurn={yourTurnLine(game, humanSeat)}
+        spend={spend.match.calls > 0 ? spendCost(spend.match) : undefined}
+      />
 
       {gameOver && (
         <div className="anim-fade fixed inset-0 z-40 grid place-items-center bg-black/60 p-4">

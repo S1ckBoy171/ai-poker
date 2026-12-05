@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { prisma, saveHands } from "./db";
 import type { Prisma } from "./generated/prisma/client";
 import { act, addPlayer, handRecord, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
+import { chatViewFor, cleanMessage, isReaction, say, type ChatBubble, type ChatMessage } from "./table-chat";
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
 import { joinSeat } from "./table-shape";
 
@@ -20,6 +21,8 @@ export type TableView = {
   game: Game | null;
   turnMsLeft: number;
   turnMs: number;
+  chat: ChatMessage[]; // seated players only; empty for anyone else
+  bubbles: ChatBubble[]; // what each seat just said or reacted, for a few seconds
 };
 
 /** What a seated player can do: a poker action, a rebuy once they're out of chips, or sit out and come back. */
@@ -53,16 +56,20 @@ function tableViewFor(code: string, table: TableData, userId: string): TableView
   const you = seatOf(table, userId);
   const game = table.game;
   const turnRunning = !!game && game.street !== "done";
+  const now = Date.now();
+  const { chat, bubbles } = you >= 0 ? chatViewFor(table, now) : { chat: [], bubbles: [] };
   return {
     code,
     you,
-    host: hostSeat(table, Date.now()),
+    host: hostSeat(table, now),
     names: table.seats.map((seat) => seat.name),
     stack: table.stack,
     bb: table.bb,
     game: game && viewFor(game, you),
-    turnMsLeft: turnRunning ? Math.max(0, table.turnAt + TURN_MS - Date.now()) : 0,
+    turnMsLeft: turnRunning ? Math.max(0, table.turnAt + TURN_MS - now) : 0,
     turnMs: TURN_MS,
+    chat,
+    bubbles,
   };
 }
 
@@ -249,4 +256,21 @@ export async function standUp(code: string, userId: string) {
     playForAbsentPlayers(current, Date.now());
     return true;
   });
+}
+
+/** Say something at the table (any seated player, dealt or not), or react with one of the REACTIONS. */
+export async function chat(code: string, userId: string, message: { text?: unknown; emoji?: unknown }) {
+  const reaction = message.emoji !== undefined;
+  if (reaction && !isReaction(message.emoji)) {
+    fail(400, "Pick a reaction.");
+  }
+  const text = reaction ? String(message.emoji) : cleanMessage(message.text);
+  const table = await updateTable(code, (current) => {
+    const problem = say(current, userId, text, Date.now(), reaction);
+    if (problem) {
+      fail(problem.status, problem.message);
+    }
+    return true;
+  });
+  return tableViewFor(code, table, userId);
 }

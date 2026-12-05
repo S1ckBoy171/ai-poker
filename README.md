@@ -12,6 +12,8 @@ npm test                   # poker engine checks
 npm run typecheck          # route types + tsc
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build` and the API tests against a fresh Postgres on every pull request and every push to `main`.
+
 Everything needs an account (see Accounts). The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
@@ -30,14 +32,15 @@ Bot-match settings, API keys and hand history belong to one account each: nobody
 ## Home page
 
 - **Build Your Agent**: build up to 10 agents on an n8n-style canvas (React Flow): a locked Table state node and your Prompt wired into a Model, which feeds a locked Output node. Test runs one strict turn on a random sample hand with your saved key. Design: `docs/superpowers/specs/2026-10-09-agent-builder-design.md`; roadmap: `docs/agents-roadmap.md`.
-- **Start Match with Bots**: paste one API key, click **Check models** to list the models that key can use (up to the newest 100), pick a model per bot or one for all, then **Start match**. The provider is detected from the key (`sk-ant-`, `sk-or-`, `sk-`). This saves the key, clears per-seat keys, and opens the table at `/play`.
+- **Bots**: paste one API key, click **Check models** to list the models that key can use (up to the newest 100), pick a model per bot or one for all, then **Start match**. The provider is detected from the key (`sk-ant-`, `sk-or-`, `sk-`). This saves the key, clears per-seat keys, and opens the table at `/play`.
+  Pick **My agent plays against agents** to let one of your saved agents (Build Your Agent) take seat 1: choose the agent and its turn time (5 s to 5 min). Each of its turns runs on the server under the strict-turn rules (`POST /api/agents/[id]/turn`) with your saved key for its provider; with no legal answer in time it checks or folds. Nobody waits on it, so like an AI vs AI match it can't be paused and stops every 100 hands.
 - **Play with Friends**: humans only. Create a table (you host and deal) or join one with its code. Each table has a random 8-character code and an invite link, `/t/<code>`.
 
 ## Bot matches (`/play`)
 
 **Table settings** (sliders icon) has the table options (5 or 9 seats, pace, chips, blinds, Auto Re-Buy, Auto Top-Off, play or watch, reveal AI cards) and per-seat agents (name, provider, model, reasoning effort, optional own key).
 
-Keys and settings are saved in Postgres (`settings` and `api_keys` tables, keys in plaintext). Keys never go back to the browser: the UI only sees masked hints, and `/api/agent` looks up the key for the seat on the server. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
+Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY` (or, if it isn't set, one derived from `BETTER_AUTH_SECRET`). Keys saved before encryption are encrypted the first time the server reads keys. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and `/api/agent` looks up the key for the seat on the server. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
 
 You leave a table only with the **Stand up** button (door icon): Back, the home link and closing or reloading the tab ask first, and a reload or a reopened tab carries on with the same game (bot matches are kept in the browser per account; friend tables find your seat again from your account, on any device). At a friend table, standing up mid-hand folds you when your turn comes and you leave when the hand ends.
 
