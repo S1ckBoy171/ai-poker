@@ -516,10 +516,12 @@ describe("what each seat sees", () => {
     assert.deepEqual(record.board, ["Ah", "Kh", "Qh", "Jh", "Th"]);
     assert.deepEqual(record.history, game.history);
     assert.deepEqual(record.players, [
-      { name: "A", cards: ["2c", "3d"], delta: 5, stack: 1005 },
-      { name: "B", cards: ["4c", "5d"], delta: -11, stack: 989 },
-      { name: "C", cards: ["2d", "3c"], delta: 6, stack: 1006 },
+      { name: "A", cards: ["2c", "3d"], delta: 5, stack: 1005, seat: 0 },
+      { name: "B", cards: ["4c", "5d"], delta: -11, stack: 989, seat: 1, you: true },
+      { name: "C", cards: ["2d", "3c"], delta: 6, stack: 1006, seat: 2 },
     ]);
+    assert.deepEqual([record.dealer, record.sb, record.bb], [game.dealer, 11, 22]);
+    assert.deepEqual(record.actions, game.actions);
     assert.deepEqual(
       record.winners.map((w) => [w.name, w.amount, w.hand]),
       [
@@ -545,6 +547,13 @@ describe("what each seat sees", () => {
       [-10, 10],
     );
     assert.deepEqual(handRecord(game, -1).players[0].cards, []);
+  });
+
+  test("hand record keeps the AIs' reasons it is given", () => {
+    const game = play(startHand(newGame(["A", "B"], 1000, 20)), { type: "fold" });
+    assert.deepEqual(handRecord(game, -1).reasons, []);
+    const reasons = [{ line: 2, name: "A", why: "Weak hand out of position." }];
+    assert.deepEqual(handRecord(game, -1, reasons).reasons, reasons);
   });
 });
 
@@ -572,7 +581,7 @@ describe("AI prompts and replies", () => {
         "preflop: A posts small blind 10",
         "preflop: B posts big blind 20",
         "Legal actions: fold, call 10, raise to any total between 40 and 1000 (1000 = all-in).",
-        'Reply with only this JSON: {"action":"fold|check|call|raise","amount":<total to raise to, raise only>,"say":"<short table talk, under 12 words>"}',
+        'Reply with only this JSON: {"action":"fold|check|call|raise","amount":<total to raise to, raise only>,"say":"<short table talk, under 12 words>","why":"<your private reason for this move, one short sentence; shown to the table only after the hand>"}',
       ].join("\n"),
     );
   });
@@ -613,6 +622,16 @@ describe("AI prompts and replies", () => {
     assert.equal(read("I fold."), null);
     assert.equal(read('{"action": {"type":"call"}}'), null);
     assert.equal(read("{not json}"), null);
+  });
+
+  test("the private reason is read, trimmed and capped; blank or non-text reasons are dropped", () => {
+    const why = (text: string) => parseReply(text)?.why;
+    assert.equal(why('{"action":"call","say":"hi","why":"  Pot odds are good.  "}'), "Pot odds are good.");
+    assert.equal(why('{"action":"all-in","why":"Short stack, shove."}'), "Short stack, shove.");
+    assert.equal(why(`{"action":"fold","why":"${"y".repeat(300)}"}`), "y".repeat(200));
+    assert.equal(why('{"action":"fold","why":"   "}'), undefined);
+    assert.equal(why('{"action":"fold","why":7}'), undefined);
+    assert.equal(why('{"action":"fold"}'), undefined);
   });
 
   test("house bot: raises strong hands, calls cheap spots, folds weak hands to big bets", (t) => {

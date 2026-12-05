@@ -25,7 +25,7 @@ const CHECK_COLORS: Record<CheckStatus["kind"], string> = {
   error: "text-red-200",
 };
 const JSON_HEADERS = { "Content-Type": "application/json" };
-const KEYS_LOCATION = "Start Match with Bots → API keys";
+const KEYS_LOCATION = "Bots → API keys";
 
 export function NodePanel({ node, fields, keyHints, onChange }: NodePanelProps) {
   if (!node) {
@@ -234,9 +234,9 @@ function ModelPanel({ fields, keyHints, onChange }: ModelPanelProps) {
 function OutputPanel() {
   return (
     <div className="mt-2 space-y-3 text-sm text-cream/75">
-      <p>Locked. Every answer must be exactly one JSON object with these three fields, and nothing else:</p>
+      <p>Locked. Every answer must be exactly one JSON object with these four fields, and nothing else:</p>
       <pre className="overflow-auto rounded-lg bg-black/40 p-3 text-xs text-cream/85">
-        {'{\n  "action": one of this turn\'s legal moves,\n  "amount": a whole number for bet or raise, otherwise null,\n  "say": short table talk, or ""\n}'}
+        {'{\n  "action": one of this turn\'s legal moves,\n  "amount": a whole number for bet or raise, otherwise null,\n  "say": short table talk, or "",\n  "why": the reason for this move, shown only after the hand\n}'}
       </pre>
       <p>
         The legal moves come from the table each turn: fold, check, call, bet, raise or all-in, with the minimum and maximum amount. Nothing is

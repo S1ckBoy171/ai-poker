@@ -3,6 +3,8 @@
 export type Provider = "anthropic" | "openai" | "openrouter";
 export type Effort = "default" | "low" | "medium" | "high";
 export type Agent = { name: string; provider: Provider; model: string; effort: Effort };
+/** One of your saved agents (Build Your Agent), playing your seat under the strict-turn rules. */
+export type MyAgent = { id: string; name: string; provider: Provider; turnSeconds: number };
 
 export type Config = {
   seats: number; // players at the table, 2-9: you (when playing) plus 1-8 bots
@@ -12,6 +14,7 @@ export type Config = {
   rebuy: boolean;
   topOff: boolean;
   playing: boolean; // you sit in seat 1 (index 0)
+  myAgent: MyAgent | null; // when set (and playing), your saved agent plays seat 1 for you
   reveal: boolean;
   agents: Agent[]; // one per seat (9); seat 0 is only used when you're not playing
 };
@@ -66,6 +69,7 @@ export const EFFORTS: Effort[] = ["default", "low", "medium", "high"];
 export const AI_CALL_MS = 60_000;
 export const TURN_SECONDS = [5, 10, 15, 30, 60, 90, 120, 180, 300];
 export const isTurnSeconds = (value: unknown): value is number => typeof value === "number" && TURN_SECONDS.includes(value);
+export const DEFAULT_AGENT_TURN_SECONDS = 15;
 
 const agent = (name: string, provider: Provider, model: string): Agent => ({ name, provider, model, effort: "low" });
 
@@ -77,6 +81,7 @@ export const DEFAULTS: Config = {
   rebuy: false,
   topOff: false,
   playing: true,
+  myAgent: null,
   reveal: false,
   agents: [
     agent("Haiku", "anthropic", "claude-haiku-5-5"),
@@ -107,6 +112,7 @@ export function normalize(raw: unknown): Config {
     rebuy: Boolean(merged.rebuy),
     topOff: Boolean(merged.topOff),
     playing: Boolean(merged.playing),
+    myAgent: normalizeMyAgent(merged.myAgent),
     reveal: Boolean(merged.reveal),
     agents: DEFAULTS.agents.map((fallback, seat) => normalizeAgent(savedAgents[seat], fallback)),
   };
@@ -115,6 +121,20 @@ export function normalize(raw: unknown): Config {
 /** `value` rounded to a whole number, or `fallback` when that is 0 or not a number. */
 function wholeNumber(value: unknown, fallback: number): number {
   return Math.round(Number(value)) || fallback;
+}
+
+/** A saved agent's id is checked against the account when it plays; here only its shape is. */
+function normalizeMyAgent(saved: unknown): MyAgent | null {
+  if (!saved || typeof saved !== "object") {
+    return null;
+  }
+  const { id, name, provider, turnSeconds } = saved as Record<string, unknown>;
+  const validId = typeof id === "string" && id.length > 0 && id.length <= 64;
+  const validName = typeof name === "string" && name.trim().length > 0;
+  if (!validId || !validName || !isProvider(provider)) {
+    return null;
+  }
+  return { id, name: name.trim().slice(0, 24), provider, turnSeconds: isTurnSeconds(turnSeconds) ? turnSeconds : DEFAULT_AGENT_TURN_SECONDS };
 }
 
 function normalizeAgent(saved: Agent | undefined, fallback: Agent): Agent {

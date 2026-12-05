@@ -80,3 +80,12 @@ test("API key ids: one per provider, plus per-seat keys for seats 0-8", () => {
     assert(!KEY_ID.test(id), id);
   }
 });
+
+test("your saved agent's seat keeps a valid agent and drops a broken one", () => {
+  const agent = { id: "a1", name: " Shark ", provider: "anthropic", turnSeconds: 30 };
+  assert.deepEqual(normalize({ myAgent: agent }).myAgent, { id: "a1", name: "Shark", provider: "anthropic", turnSeconds: 30 });
+  assert.equal(normalize({ myAgent: { ...agent, turnSeconds: 7 } }).myAgent?.turnSeconds, 15);
+  assert.equal(normalize({ myAgent: { ...agent, provider: "acme" } }).myAgent, null);
+  assert.equal(normalize({ myAgent: { ...agent, id: "" } }).myAgent, null);
+  assert.equal(normalize({ myAgent: "a1" }).myAgent, null);
+});

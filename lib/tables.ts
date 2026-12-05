@@ -1,9 +1,10 @@
 // Human-only friend tables. The server owns the game; each player only ever receives their own view of it.
 import { randomBytes } from "node:crypto";
-import { prisma } from "./db";
+import { prisma, saveHands } from "./db";
 import { cleanAvatar, freeAvatar } from "./avatars";
 import type { Prisma } from "./generated/prisma/client";
-import { act, addPlayer, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
+import { act, addPlayer, handRecord, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
+import { chatViewFor, cleanMessage, isReaction, say, type ChatBubble, type ChatMessage } from "./table-chat";
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
 import { joinSeat } from "./table-shape";
 
@@ -22,6 +23,8 @@ export type TableView = {
   game: Game | null;
   turnMsLeft: number;
   turnMs: number;
+  chat: ChatMessage[]; // seated players only; empty for anyone else
+  bubbles: ChatBubble[]; // what each seat just said or reacted, for a few seconds
 };
 
 /** What a seated player can do: a poker action, a rebuy once they're out of chips, or sit out and come back. */
@@ -55,17 +58,21 @@ function tableViewFor(code: string, table: TableData, userId: string): TableView
   const you = seatOf(table, userId);
   const game = table.game;
   const turnRunning = !!game && game.street !== "done";
+  const now = Date.now();
+  const { chat, bubbles } = you >= 0 ? chatViewFor(table, now) : { chat: [], bubbles: [] };
   return {
     code,
     you,
-    host: hostSeat(table, Date.now()),
+    host: hostSeat(table, now),
     names: table.seats.map((seat) => seat.name),
     avatars: table.seats.map((seat) => seat.avatar ?? ""),
     stack: table.stack,
     bb: table.bb,
     game: game && viewFor(game, you),
-    turnMsLeft: turnRunning ? Math.max(0, table.turnAt + TURN_MS - Date.now()) : 0,
+    turnMsLeft: turnRunning ? Math.max(0, table.turnAt + TURN_MS - now) : 0,
     turnMs: TURN_MS,
+    chat,
+    bubbles,
   };
 }
 
@@ -82,19 +89,44 @@ async function updateTable(code: string, change: (table: TableData) => boolean):
     if (!row) {
       return fail(404, "No table with that code.");
     }
-    const table = structuredClone(row.data as unknown as TableData);
+    const before = row.data as unknown as TableData;
+    const table = structuredClone(before);
     if (!change(table)) {
       return table;
     }
+    const ended = table.endedHand ?? (table.game && { game: table.game, userIds: table.seats.map((seat) => seat.userId) });
+    delete table.endedHand;
     const { count } = await prisma.table.updateMany({
       where: { code, version: row.version },
       data: { data: table as unknown as Prisma.InputJsonObject, version: { increment: 1 } },
     });
     if (count) {
+      await saveFinishedHand(before.game, ended);
       return table;
     }
   }
   return fail(409, "The table is busy, try again.");
+}
+
+/**
+ * When a write finishes a hand, put it in the history of every account dealt into it, each copy as their own seat saw
+ * it. Best-effort: a failed save never undoes the move. The next deal always comes in a later write (it waits
+ * NEXT_HAND_MS), so a finished hand is always seen here.
+ */
+async function saveFinishedHand(before: Game | null, ended: TableData["endedHand"] | null) {
+  const game = ended?.game;
+  const alreadyDone = before?.street === "done" && before.hand === game?.hand;
+  if (!ended || !game || game.street !== "done" || alreadyDone) {
+    return;
+  }
+  const hands = game.players.flatMap((player, seat) => {
+    const userId = ended.userIds[seat];
+    if (!player.cards.length || !userId) {
+      return [];
+    }
+    return [{ userId, gameId: game.id, hand: { ...handRecord(game, seat), table: "friends" as const } }];
+  });
+  await saveHands(hands).catch((error) => console.error("could not save a friend-table hand", error));
 }
 
 export async function createTable(userId: string, name: unknown, stack: unknown, bb: unknown, avatar?: unknown) {
@@ -255,6 +287,11 @@ export async function moveSeats(fromUserId: string, toUserId: string) {
         playForAbsentPlayers(current, Date.now());
       } else {
         current.seats[seat].userId = toUserId;
+        current.chat?.forEach((line) => {
+          if (line.userId === fromUserId) {
+            line.userId = toUserId; // their messages stay theirs
+          }
+        });
       }
       return true;
     });
@@ -274,4 +311,21 @@ export async function standUpEverywhere(userId: string) {
       return true;
     });
   }
+}
+
+/** Say something at the table (any seated player, dealt or not), or react with one of the REACTIONS. */
+export async function chat(code: string, userId: string, message: { text?: unknown; emoji?: unknown }) {
+  const reaction = message.emoji !== undefined;
+  if (reaction && !isReaction(message.emoji)) {
+    fail(400, "Pick a reaction.");
+  }
+  const text = reaction ? String(message.emoji) : cleanMessage(message.text);
+  const table = await updateTable(code, (current) => {
+    const problem = say(current, userId, text, Date.now(), reaction);
+    if (problem) {
+      fail(problem.status, problem.message);
+    }
+    return true;
+  });
+  return tableViewFor(code, table, userId);
 }

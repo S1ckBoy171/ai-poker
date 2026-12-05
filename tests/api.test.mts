@@ -8,7 +8,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { before, describe, test } from "node:test";
 import { AGENT_LIMIT, newAgentLayout, REQUIRED_WIRES, type AgentSummary, type SavedAgent } from "../lib/built-agents.ts";
 import { DEFAULTS, type Config } from "../lib/config.ts";
-import type { HandRecord } from "../lib/poker.ts";
+import { newGame, startHand, viewFor, type HandRecord } from "../lib/poker.ts";
 import type { TableView } from "../lib/tables.ts";
 
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3000";
@@ -252,6 +252,25 @@ describe("settings and API keys", () => {
     assert(!read.text.includes("sk-or-v1-test-key"));
   });
 
+  test("deleting your account takes your password and removes its keys and settings", async () => {
+    const email = uniqueEmail();
+    const signedUp = await signUpEmail("Leaver", email, "longenough");
+    const leaver = signedUp.cookie;
+    await putSettings(leaver, { keys: { anthropic: "sk-ant-leaver-9999" } });
+
+    const wrong = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "not-it" } });
+    assert.notEqual(wrong.status, 200, "a wrong password deletes nothing");
+    assert.deepEqual((await getSettings(leaver)).body.keys, { anthropic: "••••9999" });
+
+    const deleted = await request<AuthBody>("/api/auth/delete-user", { cookie: leaver, body: { password: "longenough" } });
+    assert.equal(deleted.status, 200, deleted.text);
+    assert.equal((await getSettings(leaver)).status, 401, "the session went with the account");
+
+    const again = await signUpEmail("Leaver", email, "longenough");
+    assert.equal(again.status, 200, "the address is free again");
+    assert.deepEqual((await getSettings(again.cookie)).body.keys, {}, "nothing carried over");
+  });
+
   test("settings and keys belong to one account", async () => {
     assert.deepEqual((await getSettings(ann)).body.keys, {});
     const annSaved = await putSettings(ann, { config: { seats: 9 } });
@@ -424,6 +443,7 @@ describe("built agents", () => {
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "PUT", body: agentInput("Stolen") }),
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "DELETE" }),
       request(`/api/agents/${mine.id}/test`, { cookie: stranger, body: { turnSeconds: 30 } }),
+      request(`/api/agents/${mine.id}/turn`, { cookie: stranger, body: { turnSeconds: 30, game: botTableSpot() } }),
     ];
     for (const reply of await Promise.all(attempts)) {
       assert.equal(reply.status, 404, reply.text);
@@ -487,6 +507,29 @@ describe("built agents", () => {
     assert.equal(noKey.body.error, "Add your Anthropic API key first.");
   });
 
+  test("your agent's turn at the Bots table needs a listed turn time, a live hand with it to act, and a saved key", async () => {
+    const agent = await createAgent("Seat Agent");
+    const turn = (body: unknown) => request(`/api/agents/${agent.id}/turn`, { cookie, body });
+
+    const badTime = await turn({ turnSeconds: 7, game: botTableSpot() });
+    assert.equal(badTime.status, 400);
+    assert.match(badTime.body.error ?? "", /^Pick a turn time of 5, 10, 15/);
+
+    const finished = { ...botTableSpot(), street: "done", turn: -1 };
+    for (const game of [undefined, "a hand", finished]) {
+      const reply = await turn({ turnSeconds: 15, game });
+      assert.equal(reply.status, 400, JSON.stringify(game));
+      assert.equal(reply.body.error, "That isn't a hand with your agent to act.");
+    }
+
+    const noKey = await turn({ turnSeconds: 15, game: botTableSpot() });
+    assert.equal(noKey.status, 400);
+    assert.equal(noKey.body.error, "Add your Anthropic API key first.");
+
+    const unknown = await request(`/api/agents/${randomUUID()}/turn`, { cookie, body: { turnSeconds: 15, game: botTableSpot() } });
+    assert.equal(unknown.status, 404);
+  });
+
   test("agents need a signed-in session from the app's own page", async () => {
     const signedOut = await request("/api/agents", { body: agentInput("Anon") });
     assert.equal(signedOut.status, 401);
@@ -494,6 +537,12 @@ describe("built agents", () => {
     assert.equal(crossSite.status, 403);
   });
 });
+
+/** A fresh Bots table hand as the seat to act sees it, the way the play page sends it. */
+function botTableSpot() {
+  const game = startHand(newGame(["Mine", "Opus", "Sol"], 1000, 20));
+  return viewFor(game, game.turn);
+}
 
 describe("hand history", () => {
   let owner = "";
@@ -525,6 +574,18 @@ describe("hand history", () => {
     assert.equal(page.status, 200);
     assert(page.text.includes(player), "owner sees the hand");
     assert(!(await request("/history", { cookie: other })).text.includes(player), "other accounts don't");
+
+    const sameGameOtherAccount = await request("/api/hands", { cookie: other, body });
+    assert.equal(sameGameOtherAccount.status, 200);
+    assert((await request("/history", { cookie: other })).text.includes(player), "each account keeps its own copy of a hand");
+  });
+
+  test("the AIs' reasons are saved with the hand and shown under their moves", async () => {
+    const why = `Pot odds ${randomInt(1e9)}`;
+    const hand = { ...handFor("Bot"), reasons: [{ line: 0, name: "Bot", why }] };
+    const saved = await request("/api/hands", { cookie: owner, body: { gameId: randomUUID(), hand } });
+    assert.equal(saved.status, 200);
+    assert((await request("/history", { cookie: owner })).text.includes(why), "the reason is on the history page");
   });
 
   test("malformed or oversized hands are refused", async () => {
@@ -536,6 +597,7 @@ describe("hand history", () => {
       { gameId: "game", hand: { ...hand, number: 0 } },
       { gameId: "game", hand: { ...hand, number: 1.5 } },
       { gameId: "game", hand: { ...hand, winners: undefined } },
+      { gameId: "game", hand: { ...hand, reasons: "because" } },
       { gameId: "game" },
     ];
     for (const body of badBodies) {
@@ -720,6 +782,13 @@ describe("friend tables", () => {
     );
     const benAtShowdown = (await readTable(code, ben)).body.game;
     assert(benAtShowdown?.players.every((player) => player.cards.every(Boolean)), "showdown cards are face up for everyone");
+    for (const [cookie, name] of [
+      [ana, "Ana"],
+      [ben, "Ben"],
+    ]) {
+      const history = await request("/history", { cookie });
+      assert(history.text.includes("FRIEND TABLE"), `the hand is in ${name}'s history`);
+    }
 
     await sleep(5_500);
     const next = (await readTable(code, ben)).body.game;
@@ -819,6 +888,27 @@ describe("friend tables", () => {
     assert.equal(player?.stack, 500);
     assert.equal(player?.rebuys, 1);
     assert.equal(player?.buyIn, 1000);
+  });
+
+  test("chat and reactions: seated players only, before and during the game", async () => {
+    const lobby = (await createTable({ name: "Ana" })).body;
+    const said = await postTable<Acted>(lobby.code, ana, { op: "chat", text: "  hi\n all  " });
+    assert.equal(said.status, 200);
+    assert.deepEqual(said.body.view.chat, [{ id: 1, name: "Ana", seat: 0, text: "hi all" }]);
+    assert.deepEqual(said.body.view.bubbles, [{ seat: 0, text: "hi all", id: 1 }]);
+
+    const outsider = await postTable<Acted>(lobby.code, visitor, { op: "chat", text: "let me in" });
+    assert.equal(outsider.status, 403);
+    assert.deepEqual((await readTable(lobby.code, visitor)).body.chat, [], "only players at the table read the chat");
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "   " })).status, 400);
+    assert.equal((await postTable<Acted>(lobby.code, ana, { op: "chat", text: "again" })).status, 429, "too soon after the last one");
+
+    const { code } = await headsUpTable();
+    const reacted = await postTable<Acted>(code, ben, { op: "react", emoji: "🔥" });
+    assert.equal(reacted.status, 200);
+    assert.deepEqual(reacted.body.view.chat, [], "reactions are not chat lines");
+    assert.deepEqual((await readTable(code, ana)).body.bubbles, [{ seat: 1, text: "🔥", id: 1 }]);
+    assert.equal((await postTable<Acted>(code, ana, { op: "react", emoji: "<script>" })).status, 400);
   });
 
   test("unknown table codes are not found", async () => {
