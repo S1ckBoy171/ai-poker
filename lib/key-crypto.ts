@@ -49,7 +49,11 @@ export function decryptKey(stored: string, userId: string, id: string): string |
   if (!isEncrypted(stored)) {
     return stored;
   }
-  const [, iv, tag, ciphertext] = stored.split(".").map((part) => Buffer.from(part, "base64url"));
+  const parts = stored.split(".");
+  if (parts.length !== 4) {
+    return undefined; // not something encryptKey wrote
+  }
+  const [, iv, tag, ciphertext] = parts.map((part) => Buffer.from(part, "base64url"));
   try {
     const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), iv);
     decipher.setAAD(boundTo(userId, id));
