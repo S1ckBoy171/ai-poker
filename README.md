@@ -24,6 +24,8 @@ Everything needs an account (see Accounts), except playing at a friend table as 
 
 Every response carries security headers (CSP, HSTS, X-Frame-Options and others, set in `next.config.ts`). If you add a script, frame or connection to another site, add that site to the CSP there or the browser will block it. `GET /api/health` needs no sign-in and answers 200 `{"ok":true}` when the app can reach the database, 503 when it can't: point a host's health check or an uptime monitor at it. Dependabot (`.github/dependabot.yml`) opens a weekly PR for outdated packages.
 
+**Clean-up.** Once a day (a minute after the server starts, then every `CLEANUP_EVERY_HOURS`, default 24, `off` for never) the server deletes guests past their day, friend tables untouched for 7 days, finished or stopped matches after 7 days and abandoned running ones after 30, and expired sessions (`lib/cleanup.ts`). Hand history is kept. Every step is a plain delete of old rows, so two processes running it at once do no harm.
+
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
 ## Accounts
@@ -62,7 +64,7 @@ Switching tabs or windows doesn't pause the game. When you play, the **Pause** b
 
 ## Friend tables (`/t/<code>`)
 
-The server owns the game (`tables` table). Each account (or guest) gets one seat at a table, with a name and an avatar (`lib/avatars.ts`), and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). Players poll the table every second. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
+The server owns the game (`tables` table). Each account (or guest) gets one seat at a table, with a name and an avatar (`lib/avatars.ts`), and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). The server pushes the table to each player as it changes (server-sent events, `GET /api/tables/<code>/events`): one watcher per open table and server process checks the table's version each second and reads it only when it changed (`lib/table-watch.ts`), and it runs the turn timeouts and the next deal itself, so nobody has to poll. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
 
 The host (who created the table) deals the first hand. If the host hasn't had the table open for 20 seconds, the next player who has takes over the deal.
 
