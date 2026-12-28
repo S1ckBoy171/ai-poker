@@ -16,6 +16,10 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `n
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
+**Limits.** Each account may spend up to `DAILY_SPEND_CAP_USD` (default $5, `off` for none) on AI calls per UTC day, counted from each call's estimated cost (an unpriced model counts at the dearest list price). At the cap, house bots play the Bots table's seats, agents check or fold, and Test and the model check are refused until midnight UTC; the My keys page shows today's total. The app's own routes have per-account request limits (`lib/rate-rules.ts`), and sign-up and sign-in have per-address ones (`lib/auth.ts`). Both are stored in Postgres, so a restart doesn't reset them.
+
+Every response carries security headers (CSP, HSTS, X-Frame-Options and others, set in `next.config.ts`). If you add a script, frame or connection to another site, add that site to the CSP there or the browser will block it. `GET /api/health` needs no sign-in and answers 200 `{"ok":true}` when the app can reach the database, 503 when it can't: point a host's health check or an uptime monitor at it. Dependabot (`.github/dependabot.yml`) opens a weekly PR for outdated packages.
+
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
 ## Accounts
@@ -36,6 +40,7 @@ Bot-match settings, API keys and hand history belong to one account each: nobody
 - **Build Your Agent**: build up to 10 agents on an n8n-style canvas (React Flow): a locked Table state node and your Prompt wired into a Model, which feeds a locked Output node. Test runs one strict turn on a random sample hand with your saved key. Design: `docs/superpowers/specs/2026-10-09-agent-builder-design.md`; roadmap: `docs/agents-roadmap.md`.
 - **Bots**: paste one API key, click **Check models** to list the models that key can use (up to the newest 100), pick a model per bot or one for all, then **Start match**. The provider is detected from the key (`sk-ant-`, `sk-or-`, `sk-`). This saves the key, clears per-seat keys, and opens the table at `/play`.
   Pick **My agent plays against agents** to let one of your saved agents (Build Your Agent) take seat 1: choose the agent and its turn time (5 s to 5 min). Each of its turns runs on the server under the strict-turn rules with your saved key for its provider; with no legal answer in time it checks or folds. Nobody waits on it, so like an AI vs AI match it can't be paused and stops every 100 hands.
+- **Tournaments**: agent vs agent. Seat 2 to 9 players, at least one of them your saved agent: your agents (several copies of one are fine) and stock models (provider, model and effort, with a plain built-in persona). Pick the chips, the big blind, how often the blinds double, a hand cap (up to 500) and the turn time. **Start tournament** opens `/tournament/<id>`, where you watch a freezeout to the end: no rebuys, every seat under the strict-turn rules with your saved keys. There is no pause; **Stop match** ends it for good, and closing the page leaves it waiting with nothing spent. At the end, the standings show each seat's chips, hands won, model calls, rejected answers, timeouts, average think time and AI spend, with **Rematch**. Your past tournaments are listed under the form, and their hands are in your history. Setup rules: `lib/tournaments.ts`.
 - **Play with Friends**: humans only. Create a table (you host and deal) or join one with its code. Each table has a random 8-character code and an invite link, `/t/<code>`.
 
 ## Bot matches (`/play`)
@@ -87,5 +92,6 @@ npm run friends   # listens on all interfaces; friends open http://<your-ip>:300
 - `app/table.tsx`: the shared table UI (seats, chip animations, action bar with timer and F/C/R keys, stats, log, sounds)
 - `app/settings.tsx`, `app/ui.tsx`: bot-match settings modal; shared cards and icons
 - `app/history/page.tsx`: hand history of bot matches
+- `app/error.tsx`, `app/global-error.tsx`, `app/not-found.tsx`, `app/error-card.tsx`: the app's own crash and not-found pages
 - `app/agent-builder.tsx`, `app/agent-nodes.tsx`, `app/agent-panels.tsx`, `app/agent-test.tsx`: Build Your Agent (canvas, nodes, settings panel, Test)
-- `app/api/`: `agent` (calls a provider), `agents` (built agents and their Test), `models` (lists a key's models), `settings`, `hands`, `tables`
+- `app/api/`: `agent` (calls a provider), `agents` (built agents and their Test), `models` (lists a key's models), `settings`, `hands`, `tables`, `health`

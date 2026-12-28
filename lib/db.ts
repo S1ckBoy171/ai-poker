@@ -159,6 +159,12 @@ export async function getAgent(userId: string, id: string): Promise<SavedAgent |
   return row && toSavedAgent(row);
 }
 
+/** Those of `ids` that are this account's agents, in full (prompts included). */
+export async function getAgentsByIds(userId: string, ids: string[]): Promise<SavedAgent[]> {
+  const rows = await prisma.agent.findMany({ where: { userId, id: { in: ids } } });
+  return rows.map(toSavedAgent);
+}
+
 export async function createAgent(userId: string, input: AgentInput): Promise<SavedAgent | "limit" | "duplicate name"> {
   // ponytail: two creates at the same moment can both pass this count; a serializable transaction closes that if it matters
   const count = await prisma.agent.count({ where: { userId } });

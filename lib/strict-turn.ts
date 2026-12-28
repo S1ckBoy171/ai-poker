@@ -3,6 +3,7 @@
 import { errorStatus, isRefusal, type ChatMessage, type ModelRequest, type ModelSettings } from "./agents.ts";
 import { PROVIDERS } from "./config.ts";
 import type { Action, Game } from "./poker.ts";
+import { SpendCapError } from "./spend-rules.ts";
 import { answerSchema, briefing, checkAnswer, onlyMove, rejectionMessage, timeoutMove, turnOptions, type TurnOptions } from "./turn-rules.ts";
 
 /** A spending guard: even with time left, a turn never makes more model calls than this. */
@@ -12,7 +13,7 @@ const REFUSAL_REASON = "You declined to answer, but you must choose one of your 
 
 export type Attempt = { answer: string; verdict: "accepted" | "rejected" | "provider error"; reason?: string };
 
-export type TurnEnd = "answered" | "only move" | "out of time" | "call limit" | "key rejected" | "model unavailable" | "provider refused" | "cancelled";
+export type TurnEnd = "answered" | "only move" | "out of time" | "call limit" | "key rejected" | "model unavailable" | "provider refused" | "spend cap" | "cancelled";
 
 export type StrictTurnResult = {
   move: Action | null; // null when the turn ended without a move (a key problem, or cancelled)
@@ -83,6 +84,9 @@ export async function playStrictTurn(input: StrictTurnInput): Promise<StrictTurn
       }
       if (callSignal.aborted) {
         break; // cut off at the end of the turn
+      }
+      if (error instanceof SpendCapError) {
+        return finish("spend cap", null, error.message); // `ask` refused to make the call: the account is at its daily cap
       }
       if (isRefusal(error)) {
         attempts.push({ answer: "", verdict: "rejected", reason: REFUSAL_REASON });

@@ -71,7 +71,7 @@ jobs:
         run: |
           npm start > server.log 2>&1 &
           for attempt in $(seq 1 60); do
-            curl -sf -o /dev/null http://127.0.0.1:3000/login && exit 0
+            curl -sf -o /dev/null http://127.0.0.1:3000/api/health && exit 0
             sleep 1
           done
           cat server.log

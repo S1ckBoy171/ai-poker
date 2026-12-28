@@ -1,4 +1,5 @@
 import { requirePlayer } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
 import { chat, dealFirstHand, errorResponse, joinTable, playerAction, readTable, standUp, type SeatAction } from "@/lib/tables";
 
 // Signed in (an account, or a guest while their day lasts) to reach a table at all; a seat belongs to the account that took it, so it is found again from any device.
@@ -32,6 +33,10 @@ export async function POST(req: Request, ctx: RouteContext<"/api/tables/[code]">
   }
   const { code } = await ctx.params;
   const body = (await req.json().catch(() => ({}))) as TableRequest;
+  const limited = await rateLimit(userId, body.op === "chat" || body.op === "react" ? "tableChat" : "tableAction");
+  if (limited) {
+    return limited;
+  }
   try {
     if (body.op === "join") {
       return Response.json({ view: await joinTable(code, userId, body.name, body.avatar) });
