@@ -1,7 +1,10 @@
-import { askModel } from "@/lib/agents";
+import { callModel, type ModelRequest } from "@/lib/agents";
 import { PROVIDERS, TURN_SECONDS, isTurnSeconds } from "@/lib/config";
 import { getAgent, getKey } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
+import { capReached, checkSpendCap, DAILY_CAP_USD, recordSpend } from "@/lib/spend-cap";
+import { capMessage } from "@/lib/spend-rules";
 import { playStrictTurn } from "@/lib/strict-turn";
 import { sampleSpot } from "@/lib/turn-rules";
 
@@ -13,6 +16,10 @@ export async function POST(req: Request, ctx: RouteContext<"/api/agents/[id]/tes
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "agentTest");
+  if (limited) {
+    return limited;
   }
   const { id } = await ctx.params;
 
@@ -29,6 +36,16 @@ export async function POST(req: Request, ctx: RouteContext<"/api/agents/[id]/tes
     return Response.json({ error: `Add your ${PROVIDERS[agent.provider].label} API key first.` }, { status: 400 });
   }
 
+  if (await capReached(userId)) {
+    return Response.json({ error: capMessage(DAILY_CAP_USD) }, { status: 429 });
+  }
+
+  const ask = async (request: ModelRequest) => {
+    await checkSpendCap(userId);
+    const reply = await callModel(request);
+    await recordSpend(userId, agent.provider, agent.model, reply.usage);
+    return reply.text;
+  };
   const result = await playStrictTurn({
     agent,
     prompt: agent.prompt,
@@ -36,7 +53,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/agents/[id]/tes
     game: sampleSpot(agent.name),
     turnMs: turnSeconds * 1000,
     signal: req.signal,
-    ask: askModel,
+    ask,
   });
   return Response.json(result);
 }

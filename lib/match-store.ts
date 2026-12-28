@@ -1,7 +1,7 @@
 // Server-only: server-run matches in the database (`matches` table), and the step that moves one forward. Each step
 // does at most one thing (deal a hand, or play one AI turn), so a request lasts at most one turn time plus a little.
-import { AI_CALL_MS } from "./config";
-import { getConfig, prisma, saveHands } from "./db";
+import { AI_CALL_MS, PROVIDERS } from "./config";
+import { getAgentsByIds, getConfig, getKey, prisma, saveHands } from "./db";
 import type { Prisma } from "./generated/prisma/client";
 import { playSeat } from "./match-turns";
 import {
@@ -21,6 +21,7 @@ import {
   newMatch,
   nextStep,
   pause,
+  results,
   resume,
   syncBotTable,
   turnLimitMs,
@@ -28,11 +29,15 @@ import {
   type MatchCommand,
   type MatchData,
   type MatchKind,
+  type MatchRules,
+  type MatchSeat,
   type MatchStatus,
+  type MatchSummary,
   type MatchView,
 } from "./matches";
 import type { Action } from "./poker";
 import { report } from "./monitor";
+import { checkTournamentInput } from "./tournaments";
 
 const UPDATE_ATTEMPTS = 5;
 const BUSY_WAIT_MS = 2000; // a step that finds another request playing the turn waits this long before answering
@@ -153,10 +158,47 @@ export async function readMatch(userId: string, id: string): Promise<MatchView> 
   return viewOf(await readRecord(userId, id));
 }
 
-/** Your recent matches of one kind, newest first, as views (finished ones show their results). */
-export async function listMatches(userId: string, kind: MatchKind, limit = 20): Promise<MatchView[]> {
-  const rows = await prisma.match.findMany({ where: { userId, kind }, orderBy: { createdAt: "desc" }, take: limit });
-  return rows.map((row) => viewOf(toRecord(row)));
+/** Your recent tournaments, newest first, with their standings. */
+export async function listTournaments(userId: string, limit = 20): Promise<MatchSummary[]> {
+  const rows = await prisma.match.findMany({ where: { userId, kind: "tournament" }, orderBy: { createdAt: "desc" }, take: limit });
+  return rows.map((row) => {
+    const { id, status, data, createdAt } = toRecord(row);
+    return { id, status, createdAt: createdAt.toISOString(), hands: data.game.hand, results: results(data) };
+  });
+}
+
+// ---- tournaments ----
+
+/**
+ * Start a tournament from the setup form's request, or a rematch of an earlier one (same seats and rules, a new
+ * deck). Every provider it uses needs a saved key first.
+ */
+export async function startTournament(userId: string, body: unknown): Promise<MatchView> {
+  const rematchOf = (body as { rematch?: unknown } | null)?.rematch;
+  let seats: MatchSeat[];
+  let rules: MatchRules;
+  if (typeof rematchOf === "string") {
+    const earlier = await readRecord(userId, rematchOf);
+    if (earlier.kind !== "tournament") {
+      throw new MatchError(404, NOT_FOUND);
+    }
+    ({ seats, rules } = earlier.data);
+  } else {
+    const choices = (body as { seats?: unknown } | null)?.seats;
+    const ids = Array.isArray(choices) ? choices.flatMap((choice) => (typeof choice?.agentId === "string" ? [choice.agentId] : [])) : [];
+    const checked = checkTournamentInput(body, await getAgentsByIds(userId, ids));
+    if (!checked.ok) {
+      throw new MatchError(400, checked.error);
+    }
+    ({ seats, rules } = checked);
+  }
+  const providers = new Set(seats.flatMap((seat) => (seat.kind === "strict" ? [seat.provider] : [])));
+  for (const provider of providers) {
+    if (!(await getKey(userId, provider))) {
+      throw new MatchError(400, `Add your ${PROVIDERS[provider].label} API key first (My keys, or the Bots tab).`);
+    }
+  }
+  return createMatch(userId, "tournament", newMatch("tournament", seats, rules, Date.now()));
 }
 
 // ---- the Bots table: one match per account, following its settings ----

@@ -1,5 +1,6 @@
 import { commandMatch, matchErrorResponse, parseCommand, readMatch } from "@/lib/match-store";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
 
 /** The match as you may see it: never the deck, and others' hole cards only with reveal on or at showdown. */
 export async function GET(req: Request, ctx: RouteContext<"/api/matches/[id]">) {
@@ -20,6 +21,10 @@ export async function POST(req: Request, ctx: RouteContext<"/api/matches/[id]">)
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "matchCommand");
+  if (limited) {
+    return limited;
   }
   const { id } = await ctx.params;
   const command = parseCommand(await req.json().catch(() => null));

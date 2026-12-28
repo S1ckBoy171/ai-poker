@@ -1,6 +1,15 @@
-// Server start (Node runtime only; imported by instrumentation.ts): errors that escape every handler are reported
-// instead of only reaching the console, and the start itself is logged.
+// Server start (Node runtime only; imported by instrumentation.ts): the key check, then error reporting. Errors that
+// escape every handler are reported instead of only reaching the console, and the start itself is logged.
+import { keySetupProblem } from "./lib/key-crypto";
 import { info, report } from "./lib/monitor";
+
+const problem = keySetupProblem();
+if (problem?.level === "error") {
+  console.error(`\n${problem.message}\n`);
+  process.exit(1); // a production server without its own encryption key would put every saved API key at risk
+} else if (problem) {
+  console.warn(problem.message);
+}
 
 process.on("unhandledRejection", (reason) => {
   void report("unhandled promise rejection", reason);
