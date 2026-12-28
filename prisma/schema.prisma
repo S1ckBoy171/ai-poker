@@ -74,6 +74,23 @@ model Table {
   @@map("tables")
 }
 
+/// A server-run match: the account's Bots table ("bots", one at a time) or an agent tournament ("tournament").
+/// `data` holds the whole game (deck included), so it is never sent to the browser as-is (see lib/matches.ts).
+model Match {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id") // whose keys pay for its AI turns; only this account can see or move it
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // "bots" | "tournament"
+  status    String // "running" | "finished" | "stopped"
+  data      Json
+  version   Int      @default(0) // optimistic lock, as on friend tables
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, kind, updatedAt])
+  @@map("matches")
+}
+
 // ---- Better Auth (generated with `npx auth generate --adapter prisma --dialect postgresql`; createdAt index added for the hash-account cap) ----
 
 model User {
@@ -91,6 +108,7 @@ model User {
   apiKeys       ApiKey[]
   hands         Hand[]
   agents        Agent[]
+  matches       Match[]
 
   @@unique([email])
   @@index([createdAt])

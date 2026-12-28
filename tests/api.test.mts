@@ -8,7 +8,8 @@ import { randomInt, randomUUID } from "node:crypto";
 import { before, describe, test } from "node:test";
 import { AGENT_LIMIT, newAgentLayout, REQUIRED_WIRES, type AgentSummary, type SavedAgent } from "../lib/built-agents.ts";
 import { DEFAULTS, type Config } from "../lib/config.ts";
-import { newGame, startHand, viewFor, type HandRecord } from "../lib/poker.ts";
+import type { MatchView } from "../lib/matches.ts";
+import type { HandRecord } from "../lib/poker.ts";
 import type { TableView } from "../lib/tables.ts";
 
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3000";
@@ -130,7 +131,8 @@ describe("signed-out visitors", () => {
     const routes: [string, string][] = [
       ["GET", "/api/settings"],
       ["PUT", "/api/settings"],
-      ["POST", "/api/agent"],
+      ["GET", "/api/match"],
+      ["POST", `/api/matches/${randomUUID()}/step`],
       ["POST", "/api/models"],
       ["POST", "/api/models/check"],
       ["POST", "/api/hands"],
@@ -331,25 +333,6 @@ describe("AI agent and model routes (local checks only)", () => {
     cookie = await newSession();
   });
 
-  test("an agent turn needs a valid seat, a prompt and a saved key", async () => {
-    const badRequests = [{}, { seat: 1.5, prompt: "hi" }, { seat: 3, prompt: 5 }, { seat: 3, prompt: "x".repeat(20_001) }, { seat: 9, prompt: "hi" }];
-    for (const body of badRequests) {
-      const reply = await request("/api/agent", { cookie, body });
-      assert.equal(reply.status, 400, JSON.stringify(body).slice(0, 60));
-      assert.equal(reply.body.error, "bad request");
-    }
-    const noKey: [number, string][] = [
-      [1, "no Anthropic API key saved"],
-      [2, "no OpenAI API key saved"],
-      [3, "no OpenRouter API key saved"],
-    ];
-    for (const [seat, error] of noKey) {
-      const reply = await request("/api/agent", { cookie, body: { seat, prompt: "hi" } });
-      assert.equal(reply.status, 400);
-      assert.equal(reply.body.error, error);
-    }
-  });
-
   test("listing models needs a known provider and a key", async () => {
     for (const provider of ["google", "toString", 5]) {
       const reply = await request("/api/models", { cookie, body: { provider } });
@@ -443,7 +426,6 @@ describe("built agents", () => {
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "PUT", body: agentInput("Stolen") }),
       request(`/api/agents/${mine.id}`, { cookie: stranger, method: "DELETE" }),
       request(`/api/agents/${mine.id}/test`, { cookie: stranger, body: { turnSeconds: 30 } }),
-      request(`/api/agents/${mine.id}/turn`, { cookie: stranger, body: { turnSeconds: 30, game: botTableSpot() } }),
     ];
     for (const reply of await Promise.all(attempts)) {
       assert.equal(reply.status, 404, reply.text);
@@ -507,29 +489,6 @@ describe("built agents", () => {
     assert.equal(noKey.body.error, "Add your Anthropic API key first.");
   });
 
-  test("your agent's turn at the Bots table needs a listed turn time, a live hand with it to act, and a saved key", async () => {
-    const agent = await createAgent("Seat Agent");
-    const turn = (body: unknown) => request(`/api/agents/${agent.id}/turn`, { cookie, body });
-
-    const badTime = await turn({ turnSeconds: 7, game: botTableSpot() });
-    assert.equal(badTime.status, 400);
-    assert.match(badTime.body.error ?? "", /^Pick a turn time of 5, 10, 15/);
-
-    const finished = { ...botTableSpot(), street: "done", turn: -1 };
-    for (const game of [undefined, "a hand", finished]) {
-      const reply = await turn({ turnSeconds: 15, game });
-      assert.equal(reply.status, 400, JSON.stringify(game));
-      assert.equal(reply.body.error, "That isn't a hand with your agent to act.");
-    }
-
-    const noKey = await turn({ turnSeconds: 15, game: botTableSpot() });
-    assert.equal(noKey.status, 400);
-    assert.equal(noKey.body.error, "Add your Anthropic API key first.");
-
-    const unknown = await request(`/api/agents/${randomUUID()}/turn`, { cookie, body: { turnSeconds: 15, game: botTableSpot() } });
-    assert.equal(unknown.status, 404);
-  });
-
   test("agents need a signed-in session from the app's own page", async () => {
     const signedOut = await request("/api/agents", { body: agentInput("Anon") });
     assert.equal(signedOut.status, 401);
@@ -538,11 +497,125 @@ describe("built agents", () => {
   });
 });
 
-/** A fresh Bots table hand as the seat to act sees it, the way the play page sends it. */
-function botTableSpot() {
-  const game = startHand(newGame(["Mine", "Opus", "Sol"], 1000, 20));
-  return viewFor(game, game.turn);
-}
+describe("the Bots table runs on the server", () => {
+  type SettingsBody = ErrorBody & { config: Config };
+  type ViewBody = MatchView & ErrorBody;
+  let cookie = "";
+
+  const settings = (owner: string, config: Partial<Config>) =>
+    request<SettingsBody>("/api/settings", { method: "PUT", cookie: owner, body: { config: { ...DEFAULTS, speed: "fast", ...config } } });
+  const table = (owner = cookie) => request<ViewBody>("/api/match", { cookie: owner });
+  const step = (id: string, owner = cookie) => request<ViewBody>(`/api/matches/${id}/step`, { cookie: owner, body: {} });
+  const command = (id: string, body: unknown, owner = cookie) => request<ViewBody>(`/api/matches/${id}`, { cookie: owner, body });
+
+  /** Step until `done` says so (house bots play every seat without a key), at most `limit` steps. */
+  async function stepUntil(view: MatchView, done: (view: MatchView) => boolean, owner = cookie, limit = 60): Promise<MatchView> {
+    for (let k = 0; k < limit && !done(view); k++) {
+      const reply = await step(view.id, owner);
+      assert.equal(reply.status, 200, reply.text);
+      view = reply.body;
+    }
+    assert.ok(done(view), "the match got there");
+    return view;
+  }
+
+  const yourTurn = (view: MatchView) => view.humanSeat >= 0 && view.game.turn === view.humanSeat && view.game.street !== "done";
+
+  before(async () => {
+    cookie = await newSession();
+  });
+
+  test("the table is dealt on the server, and the view never holds the deck or the bots' cards", async () => {
+    assert.equal((await settings(cookie, { seats: 4, playing: true })).status, 200);
+    const { status, body: view } = await table();
+    assert.equal(status, 200);
+    assert.equal(view.kind, "bots");
+    assert.equal(view.status, "running");
+    assert.equal(view.humanSeat, 0);
+    assert.equal(view.game.hand, 1);
+    assert.deepEqual(view.game.deck, []);
+    view.game.players.forEach((player, seat) => {
+      assert.ok(seat === 0 ? player.cards.every(Boolean) : player.cards.every((card) => card === ""), `seat ${seat}`);
+    });
+    assert.equal((await table()).body.id, view.id, "a reload finds the same match");
+    const fresh = await request<ViewBody>("/api/match", { cookie, body: {} });
+    assert.notEqual(fresh.body.id, view.id, "New game starts another");
+    assert.equal((await settings(cookie, { seats: 3, playing: true })).status, 200);
+    assert.notEqual((await table()).body.id, fresh.body.id, "a changed table shape starts another");
+  });
+
+  test("with no keys the house bots play; you move only on your turn; out of time you check or fold and it pauses", async () => {
+    await settings(cookie, { seats: 3, playing: true });
+    let view = (await request<ViewBody>("/api/match", { cookie, body: {} })).body;
+    view = await stepUntil(view, (current) => yourTurn(current) || current.game.street === "done");
+    if (!yourTurn(view)) {
+      view = await stepUntil(view, yourTurn); // a hand can end before reaching you; the next one deals itself
+    }
+    const notNow = await command(view.id, { type: "rebuy" });
+    assert.equal(notNow.status, 409, "no rebuy with chips left");
+    assert.equal((await command(view.id, { type: "move", action: { type: "dance" } })).status, 400);
+    const moved = await command(view.id, { type: "move", action: { type: "fold" } });
+    assert.equal(moved.status, 200, moved.text);
+    assert.notEqual(moved.body.game.turn, 0, "the turn moved on");
+    const again = await command(view.id, { type: "move", action: { type: "call" } });
+    assert.equal(again.status, 409);
+    assert.equal(again.body.error, "It isn't your turn.");
+
+    view = await stepUntil(moved.body, yourTurn, cookie, 80);
+    const early = await step(view.id);
+    assert.equal(early.body.game.history.length, view.game.history.length, "your clock hasn't run out: nothing happens");
+    await sleep(view.humanTurnMs - early.body.turnElapsedMs + 500);
+    const timedOut = await step(view.id);
+    assert.equal(timedOut.body.paused, "You ran out of time");
+    const paused = await step(view.id);
+    assert.equal(paused.body.game.history.length, timedOut.body.game.history.length, "a paused match doesn't move");
+    assert.equal((await command(view.id, { type: "resume" })).body.paused, null);
+  });
+
+  test("a finished hand goes into your history, with the bots' models", async () => {
+    await settings(cookie, { seats: 2, playing: false });
+    let view = (await request<ViewBody>("/api/match", { cookie, body: {} })).body;
+    assert.equal(view.me, -1);
+    assert.equal(view.canPause, false);
+    assert.equal((await command(view.id, { type: "pause" })).body.paused, null, "an AI-only match can't be paused");
+    view = await stepUntil(view, (current) => current.game.street === "done");
+    const page = await request("/history", { cookie });
+    assert.ok(page.text.includes(DEFAULTS.agents[0].name), "the hand is in the history");
+    view = await stepUntil(view, (current) => current.game.hand === 2);
+    assert.equal(view.game.street === "done" || view.game.turn >= 0, true);
+  });
+
+  test("your saved agent plays your seat on the server; with no key it checks or folds and Table talk says why", async () => {
+    const created = await request<ErrorBody & { agent?: SavedAgent }>("/api/agents", {
+      cookie,
+      body: { name: "Server Seat", prompt: "Play tight.", provider: "anthropic", model: "claude-haiku-5-5", effort: "low", layout: { ...newAgentLayout(), wires: REQUIRED_WIRES } },
+    });
+    assert.equal(created.status, 201, created.text);
+    const agent = created.body.agent!;
+    await settings(cookie, { seats: 2, playing: true, myAgent: { id: agent.id, name: agent.name, provider: "anthropic", turnSeconds: 5 } });
+    let view = (await table()).body;
+    assert.equal(view.me, 0);
+    assert.equal(view.humanSeat, -1, "nobody's turn waits on you");
+    assert.equal(view.seats[0].kind, "agent");
+    view = await stepUntil(view, (current) => current.log.some((entry) => entry.kind === "error" && entry.seat === 0));
+    assert.ok(view.log.some((entry) => entry.text === "Server Seat: add your Anthropic API key first."));
+  });
+
+  test("another account can't see, move or stop your match; unknown matches are not found", async () => {
+    const { body: view } = await table();
+    const other = await newSession();
+    assert.equal((await request(`/api/matches/${view.id}`, { cookie: other })).status, 404);
+    assert.equal((await step(view.id, other)).status, 404);
+    assert.equal((await command(view.id, { type: "stop" }, other)).status, 404);
+    assert.equal((await step("not-a-match")).status, 404);
+  });
+
+  test("standing up forgets the match", async () => {
+    const { body: view } = await table();
+    assert.equal((await request("/api/match", { method: "DELETE", cookie })).status, 200);
+    assert.equal((await request(`/api/matches/${view.id}`, { cookie })).status, 404);
+  });
+});
 
 describe("hand history", () => {
   let owner = "";
@@ -961,7 +1034,7 @@ describe("guests", () => {
       ["POST", "/api/tables"],
       ["GET", "/api/settings"],
       ["PUT", "/api/settings"],
-      ["POST", "/api/agent"],
+      ["GET", "/api/match"],
       ["GET", "/api/agents"],
       ["POST", "/api/models"],
       ["POST", "/api/models/check"],
