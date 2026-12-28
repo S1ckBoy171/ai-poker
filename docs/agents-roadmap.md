@@ -77,8 +77,8 @@ Status: built on branch `build-your-agent`, not merged. Spec: `docs/superpowers/
 ## Part 2: Your agent at the Bots table
 
 Status: built on branch `agent-plays-bots`. The match setup saves the chosen agent and turn time as `myAgent` in the
-settings; the play page sends `viewFor(game, seat)` to `POST /api/agents/[id]/turn`, which checks it
-(`lib/seat-view.ts`) and runs `playStrictTurn`.
+settings. Since the Bots table moved to the server (`lib/matches.ts`), the server runs `playStrictTurn` for that seat
+itself, on the seat's own view of the hand.
 
 - The Bots tab's "My agent plays against agents" option (added as "Coming soon" in commit `eb8f9f1`) goes live:
   pick a saved agent and it plays the bot table in your seat, under the strict-turn rules.

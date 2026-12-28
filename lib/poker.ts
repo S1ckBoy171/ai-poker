@@ -718,7 +718,7 @@ export type HandRecord = {
   sb?: number;
   bb?: number;
   actions?: HandAction[];
-  table?: "bots" | "friends"; // which kind of game it came from (missing = a bot match)
+  table?: "bots" | "friends" | "tournament"; // which kind of game it came from (missing = a bot match)
   reasons?: MoveReason[]; // why the AIs made their moves; missing in hands saved before reasons existed
   spend?: Spend; // what the hand's AI turns cost; missing on hands saved before it was recorded
 };
