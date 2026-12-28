@@ -148,6 +148,36 @@ describe("signed-out visitors", () => {
   });
 });
 
+describe("health, headers and error pages", () => {
+  test("the health check is open and reports the database as reachable", async () => {
+    const response = await fetch(`${BASE_URL}/api/health`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  });
+
+  test("pages and API replies carry the security headers", async () => {
+    for (const path of ["/login", "/api/health"]) {
+      const { headers } = await fetch(BASE_URL + path);
+      const csp = headers.get("content-security-policy") ?? "";
+      assert.match(csp, /default-src 'self'/, path);
+      assert.match(csp, /frame-ancestors 'none'/, path);
+      assert.equal(headers.get("x-frame-options"), "DENY", path);
+      assert.equal(headers.get("x-content-type-options"), "nosniff", path);
+      assert.equal(headers.get("referrer-policy"), "strict-origin-when-cross-origin", path);
+      assert.match(headers.get("strict-transport-security") ?? "", /max-age=\d+/, path);
+      assert.equal(headers.get("x-powered-by"), null, path);
+    }
+  });
+
+  test("an unknown page shows the app's own not-found page", async () => {
+    const reply = await request(`/no-such-page-${randomUUID()}`, { cookie: await newSession() });
+    assert.equal(reply.status, 404);
+    assert.match(reply.text, /Page not found/);
+    assert.match(reply.text, /Back to the lobby/);
+  });
+});
+
 describe("accounts", () => {
   test("creating an account needs the CAPTCHA", { skip: !CAPTCHA_CONFIGURED && "TURNSTILE_SECRET_KEY is not set" }, async () => {
     const reply = await request<AuthBody>("/api/auth/sign-up/email", {
