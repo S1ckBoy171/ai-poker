@@ -786,6 +786,80 @@ describe("friend tables", () => {
     visitor = await newSession("Visitor");
   });
 
+  /** Open a table's live stream as this account; `next` waits for the next view that passes `until`. */
+  async function liveTable(code: string, by: string) {
+    const controller = new AbortController();
+    const response = await fetch(`${BASE_URL}/api/tables/${code}/events`, {
+      headers: { cookie: by, "x-forwarded-for": randomAddress() },
+      signal: controller.signal,
+    });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    const next = async (until: (view: TableView) => boolean = () => true, timeoutMs = 10_000): Promise<TableView> => {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+          const event = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const data = event.split("\n").find((line) => line.startsWith("data: "));
+          if (data && !event.includes("event: ")) {
+            const view = JSON.parse(data.slice(6)) as TableView;
+            if (until(view)) {
+              return view;
+            }
+          }
+        }
+        assert.ok(Date.now() < deadline, "the stream sent the view in time");
+        const chunk = await Promise.race([reader.read(), sleep(deadline - Date.now()).then(() => ({ done: false, value: "" }))]);
+        assert.ok(!chunk.done, "the stream stayed open");
+        buffer += chunk.value ?? "";
+      }
+    };
+    return { response, next, close: () => controller.abort() };
+  }
+
+  test("the live stream sends your view first, then pushes the other player's move with nobody reading", async () => {
+    const { code, view } = await headsUpTable();
+    const live = await liveTable(code, ana);
+    try {
+      assert.equal(live.response.status, 200);
+      assert.match(live.response.headers.get("content-type") ?? "", /text\/event-stream/);
+      const first = await live.next();
+      assert.equal(first.you, 0);
+      assert.equal(first.game?.history.length, view.game?.history.length);
+      assert.ok(first.game?.players[1].cards.every((card) => card === ""), "never the other player's cards");
+
+      const mover = view.game?.turn === 0 ? ana : ben;
+      assert.equal((await act(code, mover, { type: "call" })).status, 200);
+      const pushed = await live.next((current) => (current.game?.history.length ?? 0) > (view.game?.history.length ?? 0), 3000);
+      assert.ok(pushed.game);
+    } finally {
+      live.close();
+    }
+  });
+
+  test("with only live streams open, the server deals the next hand itself", async () => {
+    const { code, view } = await headsUpTable();
+    const live = await liveTable(code, ben);
+    try {
+      await live.next();
+      const mover = view.game?.turn === 0 ? ana : ben;
+      assert.equal((await act(code, mover, { type: "fold" })).status, 200);
+      const dealt = await live.next((current) => current.game?.hand === 2, 12_000);
+      assert.equal(dealt.game?.street, "preflop");
+    } finally {
+      live.close();
+    }
+  });
+
+  test("the live stream needs a session, and a real table", async () => {
+    const { body: created } = await createTable({ name: "Ana" });
+    const signedOut = await fetch(`${BASE_URL}/api/tables/${created.code}/events`);
+    assert.equal(signedOut.status, 401);
+    const missing = await fetch(`${BASE_URL}/api/tables/00000000/events`, { headers: { cookie: ana } });
+    assert.equal(missing.status, 404);
+  });
+
   test("creating a table needs a name; chips and blinds are kept in range", async () => {
     const nameless = await createTable({ name: "   " });
     assert.equal(nameless.status, 400);

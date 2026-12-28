@@ -6,6 +6,7 @@ import type { Prisma } from "./generated/prisma/client";
 import { act, addPlayer, handRecord, legalize, newGame, startHand, viewFor, type Action, type Game } from "./poker";
 import { chatViewFor, cleanMessage, isReaction, say, type ChatBubble, type ChatMessage } from "./table-chat";
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
+import { tableChanged } from "./table-events";
 import { joinSeat } from "./table-shape";
 
 const MAX_SEATS = 9;
@@ -54,7 +55,7 @@ const cleanName = (name: unknown) =>
     .slice(0, 16);
 
 /** The table as this account may see it. */
-function tableViewFor(code: string, table: TableData, userId: string): TableView {
+export function tableViewFor(code: string, table: TableData, userId: string): TableView {
   const you = seatOf(table, userId);
   const game = table.game;
   const turnRunning = !!game && game.street !== "done";
@@ -101,6 +102,7 @@ async function updateTable(code: string, change: (table: TableData) => boolean):
       data: { data: table as unknown as Prisma.InputJsonObject, version: { increment: 1 } },
     });
     if (count) {
+      tableChanged(code);
       await saveFinishedHand(before.game, ended);
       return table;
     }
@@ -156,6 +158,11 @@ export async function readTable(code: string, userId: string) {
     return seen || ran;
   });
   return tableViewFor(code, table, userId);
+}
+
+/** Run the table's timers (a turn timeout, the next deal) if any is due. For the table watcher, which has no player. */
+export async function tickTable(code: string) {
+  await updateTable(code, (current) => runTimers(current, Date.now()));
 }
 
 export async function joinTable(code: string, userId: string, name: unknown, avatar?: unknown) {

@@ -16,6 +16,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `n
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
+**Clean-up.** Once a day (a minute after the server starts, then every `CLEANUP_EVERY_HOURS`, default 24, `off` for never) the server deletes guests past their day, friend tables untouched for 7 days, finished or stopped matches after 7 days and abandoned running ones after 30, and expired sessions (`lib/cleanup.ts`). Hand history is kept. A Postgres advisory lock keeps two processes from running it at once.
+
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
 ## Accounts
@@ -54,7 +56,7 @@ Switching tabs or windows doesn't pause the game. When you play, the **Pause** b
 
 ## Friend tables (`/t/<code>`)
 
-The server owns the game (`tables` table). Each account (or guest) gets one seat at a table, with a name and an avatar (`lib/avatars.ts`), and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). Players poll the table every second. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
+The server owns the game (`tables` table). Each account (or guest) gets one seat at a table, with a name and an avatar (`lib/avatars.ts`), and each player only ever receives their own hole cards; everyone's shown cards appear at showdown. The shuffle uses the cryptographic random source (Web Crypto). The server pushes the table to each player as it changes (server-sent events, `GET /api/tables/<code>/events`): one watcher per open table and server process checks the table's version each second and reads it only when it changed (`lib/table-watch.ts`), and it runs the turn timeouts and the next deal itself, so nobody has to poll. A turn times out after 30 seconds (check, or fold when you owe chips), and the next hand deals itself 5 seconds after the last one. Up to 9 players; late joiners play from the next hand; busted players can rebuy.
 
 The host (who created the table) deals the first hand. If the host hasn't had the table open for 20 seconds, the next player who has takes over the deal.
 
