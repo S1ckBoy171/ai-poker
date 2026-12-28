@@ -7,13 +7,11 @@ import {
   Controls,
   ReactFlow,
   addEdge,
-  applyEdgeChanges,
-  applyNodeChanges,
   type Connection,
   type Edge,
-  type EdgeChange,
+  type EdgeChangeset,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useEffect, useEffectEvent, useState } from "react";
@@ -239,8 +237,8 @@ export function AgentBuilder() {
     }
   };
 
-  const onNodesChange = (changes: NodeChange[]) => setNodes((current) => applyNodeChanges(changes, current));
-  const onEdgesChange = (changes: EdgeChange[]) => setEdges((current) => applyEdgeChanges(changes, current));
+  const onNodesChange = (changes: NodeChangeset<Node>) => setNodes((current) => changes.applyTo(current));
+  const onEdgesChange = (changes: EdgeChangeset<Edge>) => setEdges((current) => changes.applyTo(current));
   const onConnect = (connection: Connection) => setEdges((current) => addEdge(toFlowEdge(connection.source, connection.target), current));
 
   /** Only the chain's wires can be drawn, each once. */
@@ -356,7 +354,7 @@ export function AgentBuilder() {
                 isValidConnection={isNewAllowedWire}
                 onNodeClick={(_, node) => selectNode(node.id)}
                 deleteKeyCode={["Backspace", "Delete"]}
-                colorMode="dark"
+                forceColorMode="dark"
                 minZoom={0.4}
                 fitView
                 fitViewOptions={{ padding: 0.08 }}
