@@ -6,13 +6,15 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { authClient } from "@/lib/auth-client";
 import { AgentBuilder } from "./agent-builder";
 import { MatchSetup } from "./match-setup";
+import { TournamentSetup } from "./tournament-setup";
 import { BrandName, SpadeBadge } from "./ui";
 
-type Tab = "build" | "match" | "friends";
+type Tab = "build" | "match" | "tournament" | "friends";
 
 const TABS: [Tab, string][] = [
   ["build", "Build Your Agent"],
   ["match", "Bots"],
+  ["tournament", "Tournaments"],
   ["friends", "Play with Friends"],
 ];
 const NAV_LINK = "whitespace-nowrap rounded-full px-3 py-1.5 text-cream/80 ring-1 ring-gold/30 transition-colors hover:bg-black/30 hover:text-cream";
@@ -204,6 +206,8 @@ export default function Home() {
             {tab === "build" && <AgentBuilder />}
 
             {tab === "match" && <MatchSetup />}
+
+            {tab === "tournament" && <TournamentSetup />}
           </section>
         </>
       )}

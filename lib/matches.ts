@@ -531,6 +531,9 @@ export function matchView(id: string, status: MatchStatus, data: MatchData, now:
   };
 }
 
+/** A match in a list: who played, how far it got, and the standings. */
+export type MatchSummary = { id: string; status: MatchStatus; createdAt: string; hands: number; results: SeatResult[] };
+
 /** Seats ranked: most chips first; among the busted, whoever lasted longer; then most hands won. */
 export function results(data: MatchData): SeatResult[] {
   const rows = data.game.players.map((player, seat) => {

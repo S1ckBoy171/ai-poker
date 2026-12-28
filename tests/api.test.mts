@@ -617,6 +617,78 @@ describe("the Bots table runs on the server", () => {
   });
 });
 
+describe("tournaments", () => {
+  type ViewBody = MatchView & ErrorBody;
+  let cookie = "";
+  let agentId = "";
+
+  const start = (body: unknown, owner = cookie) => request<ViewBody>("/api/matches", { cookie: owner, body });
+  const setup = (patch: object = {}) => ({
+    seats: [
+      { kind: "agent", agentId },
+      { kind: "model", provider: "anthropic", model: "claude-haiku-5-5", effort: "low" },
+    ],
+    stack: 1000,
+    bb: 20,
+    blindsUpEvery: 10,
+    handCap: 50,
+    turnSeconds: 15,
+    reveal: false,
+    ...patch,
+  });
+
+  before(async () => {
+    cookie = await newSession();
+    const created = await request<ErrorBody & { agent?: SavedAgent }>("/api/agents", {
+      cookie,
+      body: { name: "Cup Shark", prompt: "Play tight.", provider: "anthropic", model: "claude-haiku-5-5", effort: "low", layout: { ...newAgentLayout(), wires: REQUIRED_WIRES } },
+    });
+    assert.equal(created.status, 201, created.text);
+    agentId = created.body.agent!.id;
+  });
+
+  test("a tournament needs a saved key for every provider it uses, and a sound setup", async () => {
+    const noKey = await start(setup());
+    assert.equal(noKey.status, 400);
+    assert.equal(noKey.body.error, "Add your Anthropic API key first (My keys, or the Bots tab).");
+    const bad = await start(setup({ seats: [{ kind: "agent", agentId }] }));
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error ?? "", /2 to 9 players/);
+    const someoneElses = await start(setup({ seats: [{ kind: "agent", agentId }, { kind: "agent", agentId: randomUUID() }] }));
+    assert.match(someoneElses.body.error ?? "", /^Seat 2: that agent isn't one of yours/);
+  });
+
+  test("a tournament is dealt on the server; it is listed, can be stopped for good, and rematched", async () => {
+    // a made-up key: nothing below steps the match, so no provider is ever called
+    await request("/api/settings", { method: "PUT", cookie, body: { keys: { anthropic: "sk-ant-test-key-not-real" } } });
+    const created = await start(setup());
+    assert.equal(created.status, 201, created.text);
+    const view = created.body;
+    assert.equal(view.kind, "tournament");
+    assert.equal(view.me, -1);
+    assert.equal(view.canPause, false);
+    assert.deepEqual(view.seats.map((seat) => seat.name), ["Cup Shark", "claude-haiku-5-5"]);
+    assert.deepEqual(view.game.deck, []);
+    assert.ok(view.game.players.every((player) => player.cards.every((card) => card === "")), "reveal off: no hole cards");
+
+    const list = await request<{ tournaments: { id: string; status: string }[] }>("/api/matches", { cookie });
+    assert.equal(list.body.tournaments[0].id, view.id);
+    assert.equal((await request(`/api/matches/${view.id}`, { cookie: await newSession() })).status, 404, "only yours");
+    assert.equal((await request<ViewBody>(`/api/matches/${view.id}`, { cookie, body: { type: "pause" } })).body.paused, null, "no pause, only stop");
+
+    const stopped = await request<ViewBody>(`/api/matches/${view.id}`, { cookie, body: { type: "stop" } });
+    assert.equal(stopped.body.status, "stopped");
+    const stepped = await request<ViewBody>(`/api/matches/${view.id}/step`, { cookie, body: {} });
+    assert.equal(stepped.body.status, "stopped", "a stopped match never moves again");
+    assert.equal(stepped.body.game.history.length, view.game.history.length);
+
+    const rematch = await start({ rematch: view.id });
+    assert.equal(rematch.status, 201);
+    assert.notEqual(rematch.body.id, view.id);
+    assert.deepEqual(rematch.body.seats, view.seats);
+  });
+});
+
 describe("hand history", () => {
   let owner = "";
   let other = "";
