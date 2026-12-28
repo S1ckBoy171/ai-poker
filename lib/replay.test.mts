@@ -105,6 +105,36 @@ describe("replay", () => {
     assert(steps.at(-1)!.caption.includes("wins"));
   });
 
+  test("the AIs' reasons, saved by history line, show on the steps of the moves they explain", () => {
+    let game = play(startHand(newGame(["Ana", "Ben"], 1000, 20)), { type: "call" }, { type: "check" });
+    game = play(game, { type: "raise", amount: 40 }, { type: "call" });
+    game = checkDown(game);
+    const lineOf = (text: string) => game.history.findIndex((line) => line.endsWith(text));
+    const flopBet = lineOf("bets 40");
+    const flopBettor = game.history[flopBet].split(" ")[1];
+    const preflopCall = lineOf("calls 10");
+    const caller = game.history[preflopCall].split(" ")[1];
+    const hand = handRecord(game, -1, [
+      { line: preflopCall, name: caller, why: "Cheap to see a flop." },
+      { line: flopBet, name: flopBettor, why: "I hit the flop." },
+      { line: flopBet + 1, name: flopBettor, why: "Not mine: the other player made this move." },
+    ]);
+    const withReasons = replaySteps(hand)!.filter((step) => step.reason);
+    assert.deepEqual(
+      withReasons.map((step) => [step.caption, step.reason]),
+      [
+        [`${caller} calls 10`, "Cheap to see a flop."],
+        [`${flopBettor} bets 40`, "I hit the flop."],
+      ],
+    );
+  });
+
+  test("hands saved without reasons replay without them", () => {
+    const hand = finished(0);
+    delete hand.reasons;
+    assert(replaySteps(hand)!.every((step) => !step.reason));
+  });
+
   test("hands saved before replays existed have none", () => {
     const old: HandRecord = { number: 1, board: [], history: [], players: [{ name: "A", cards: [], delta: 0, stack: 1000 }], winners: [] };
     assert.equal(replaySteps(old), null);
