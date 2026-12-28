@@ -1,5 +1,5 @@
 // Step-by-step replay of a saved hand (app/history): the table after each blind, action and new street. Pure, no DB.
-import type { Card, HandAction, HandRecord, Street } from "./poker.ts";
+import type { Card, HandAction, HandRecord, MoveReason, Street } from "./poker.ts";
 
 export type ReplaySeat = {
   name: string;
@@ -42,6 +42,33 @@ function describeAction(step: HandAction): string {
 const LAST_LABEL = { "small blind": "SB", "big blind": "BB", fold: "Fold", check: "Check", call: "Call", bet: "Bet", raise: "Raise" };
 
 /**
+ * Each action's reason, by its index in `actions`. Reasons are saved against lines of `history`, which holds one line
+ * per blind and action, in the same order as `actions`, plus a line for each street dealt between them (showdown and
+ * result lines only come after the last action). A reason is used only if it was given by the player who acted.
+ */
+function reasonsByAction(actions: HandAction[], history: string[], reasons: MoveReason[], names: string[]): Map<number, string> {
+  const byLine = new Map(reasons.filter((reason) => typeof reason?.why === "string" && reason.why).map((reason) => [reason.line, reason]));
+  const found = new Map<number, string>();
+  if (!byLine.size || !Array.isArray(history)) {
+    return found;
+  }
+  let line = 0;
+  let street: (typeof STREETS)[number] = "preflop";
+  actions.forEach((step, index) => {
+    while (STREETS.indexOf(step.street) > STREETS.indexOf(street)) {
+      street = STREETS[STREETS.indexOf(street) + 1];
+      line++; // the line that dealt this street
+    }
+    const reason = byLine.get(line);
+    if (reason && reason.name === names[index]) {
+      found.set(index, reason.why);
+    }
+    line++;
+  });
+  return found;
+}
+
+/**
  * Every step of the hand, from the deal to the result; null for hands saved before replays existed. Your own cards
  * show from the deal, everyone else's only at the showdown, and only if they were shown then.
  */
@@ -54,6 +81,13 @@ export function replaySteps(hand: HandRecord): ReplayStep[] | null {
   if (!actions.every((step) => bySeat.has(step.seat))) {
     return null;
   }
+
+  const reasons = reasonsByAction(
+    actions,
+    hand.history,
+    Array.isArray(hand.reasons) ? hand.reasons : [],
+    actions.map((step) => players[bySeat.get(step.seat)!].name),
+  );
 
   const seats: ReplaySeat[] = players.map((player) => ({
     name: player.name,
@@ -88,7 +122,7 @@ export function replaySteps(hand: HandRecord): ReplayStep[] | null {
   };
 
   snapshot(`Hand #${hand.number}: cards dealt`);
-  for (const step of actions) {
+  actions.forEach((step, actionIndex) => {
     while (STREETS.indexOf(step.street) > STREETS.indexOf(street)) {
       dealStreet(STREETS[STREETS.indexOf(street) + 1]);
     }
@@ -99,8 +133,9 @@ export function replaySteps(hand: HandRecord): ReplayStep[] | null {
     seat.folded ||= step.type === "fold";
     seat.allIn = step.allIn;
     seat.last = step.allIn ? "All-in" : LAST_LABEL[step.type];
-    snapshot(`${seat.name} ${describeAction(step)}`, { actor: index, ...(step.reason && { reason: step.reason }) });
-  }
+    const reason = reasons.get(actionIndex);
+    snapshot(`${seat.name} ${describeAction(step)}`, { actor: index, ...(reason && { reason }) });
+  });
   // Everyone all-in (or one player left able to bet): the rest of the board is run out.
   while (street !== "river" && board.length > STREET_CARDS[street]) {
     dealStreet(STREETS[STREETS.indexOf(street) + 1]);

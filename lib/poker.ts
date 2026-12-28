@@ -31,7 +31,6 @@ export type HandAction = {
   added: number;
   to: number;
   allIn: boolean;
-  reason?: string; // why the player made this move, when an AI seat said (shown in the replay)
 };
 
 export type Winner = { seat: number; amount: number; hand: string; cards: Card[] }; // cards = best five at showdown, [] when everyone else folded
