@@ -1,5 +1,5 @@
 # Every pull request and every push to main: lint, typecheck, unit tests, a production build, then the API tests
-# against that build and a fresh Postgres. No request reaches an AI provider or Cloudflare.
+# and the browser tests (Playwright, Chromium) against that build and a fresh Postgres. No request reaches an AI provider or Cloudflare.
 name: CI
 
 on:
@@ -79,6 +79,22 @@ jobs:
 
       - name: API tests
         run: npm run test:api
+
+      - name: Install Chromium for the browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: npm run test:e2e
+
+      - name: Keep the browser test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
 
       - name: Server log
         if: failure()

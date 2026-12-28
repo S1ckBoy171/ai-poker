@@ -46,3 +46,7 @@ next-env.d.ts
 
 # local helper scripts
 /sort-env.mjs
+
+# Playwright output (npm run test:e2e)
+/test-results
+/playwright-report
