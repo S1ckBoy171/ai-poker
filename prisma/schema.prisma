@@ -91,6 +91,39 @@ model Match {
   @@map("matches")
 }
 
+model AiSpend {
+  userId       String   @map("user_id") // whose keys paid; the daily cap (lib/spend-cap.ts) is per account
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  day          DateTime @db.Date // UTC
+  cost         Float    @default(0) // estimated USD, unpriced calls counted at the top list price
+  calls        Int      @default(0)
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+
+  @@id([userId, day])
+  @@map("ai_spend")
+}
+
+// Per-account request limits for the app's own routes (lib/rate-limit.ts): one fixed window per key.
+model AppRateLimit {
+  key     String   @id // "<rule>:<user id>"
+  count   Int
+  resetAt DateTime @map("reset_at")
+
+  @@index([resetAt])
+  @@map("app_rate_limits")
+}
+
+// Better Auth's sign-up and sign-in limits (rateLimit.storage "database"), so they survive a restart.
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@map("rate_limit")
+}
+
 // ---- Better Auth (generated with `npx auth generate --adapter prisma --dialect postgresql`; createdAt index added for the hash-account cap) ----
 
 model User {
@@ -109,6 +142,7 @@ model User {
   hands         Hand[]
   agents        Agent[]
   matches       Match[]
+  aiSpend       AiSpend[]
 
   @@unique([email])
   @@index([createdAt])
