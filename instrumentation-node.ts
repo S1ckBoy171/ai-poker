@@ -1,5 +1,7 @@
-// Server start (Node runtime only; imported by instrumentation.ts): the key check, then error reporting. Errors that
-// escape every handler are reported instead of only reaching the console, and the start itself is logged.
+// Server start (Node runtime only; imported by instrumentation.ts): the key check, error reporting, then the daily
+// clean-up. Errors that escape every handler are reported instead of only reaching the console, and the start itself
+// is logged.
+import { scheduleCleanup } from "./lib/cleanup";
 import { keySetupProblem } from "./lib/key-crypto";
 import { info, report } from "./lib/monitor";
 
@@ -19,3 +21,5 @@ process.on("uncaughtExceptionMonitor", (error) => {
 });
 
 info("server started", { node: process.version, alerts: process.env.ALERT_WEBHOOK_URL ? "webhook" : "log only" });
+
+scheduleCleanup(); // lib/cleanup.ts
