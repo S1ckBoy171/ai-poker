@@ -44,7 +44,10 @@ test("two friends at a friend table: create, join by link, deal, and see each ot
   await expect(ben.locator("body")).toContainText("Hand #1");
 
   // Whoever is first to act calls; the other player's page shows it's now their turn.
-  const anaFirst = await ana.getByRole("button", { name: /^Call/ }).isVisible({ timeout: 5000 }).catch(() => false);
+  const anaCall = ana.getByRole("button", { name: /^Call/ });
+  const benCall = ben.getByRole("button", { name: /^Call/ });
+  await expect.poll(async () => (await anaCall.isVisible()) || (await benCall.isVisible())).toBe(true); // two pages: no .or()
+  const anaFirst = await anaCall.isVisible();
   const [first, second] = anaFirst ? [ana, ben] : [ben, ana];
   await first.getByRole("button", { name: /^Call/ }).click();
   await expect(second.getByRole("button", { name: /^Check/ })).toBeVisible();
