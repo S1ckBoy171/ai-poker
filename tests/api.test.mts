@@ -648,6 +648,41 @@ describe("the Bots table runs on the server", () => {
   });
 });
 
+describe("rate limits and the daily spend cap", () => {
+  test("chat at a friend table is limited to 20 a minute per account", async () => {
+    const host = await newSession("Chatty");
+    const { body } = await request<{ code: string }>("/api/tables", { body: { name: "Chatty" }, cookie: host });
+    let last: Reply<ErrorBody> | undefined;
+    for (let sent = 0; sent < 21; sent++) {
+      await sleep(750); // past the table's own gap between one player's messages
+      last = await request(`/api/tables/${body.code}`, { body: { op: "react", emoji: "👍" }, cookie: host });
+      if (sent < 20) {
+        assert.equal(last.status, 200, `message ${sent + 1}: ${last.text}`);
+      }
+    }
+    assert.equal(last?.status, 429);
+    assert.match(last?.body.error ?? "", /^Too many chat messages and reactions: the limit is 20 per minute\. Try again in \d+ s\.$/);
+    // other table actions have their own allowance
+    const stand = await request(`/api/tables/${body.code}`, { body: { op: "stand" }, cookie: host });
+    assert.equal(stand.status, 200, stand.text);
+  });
+
+  test("the limit is per account: another account still gets through", async () => {
+    const other = await newSession("Fresh");
+    const { body } = await request<{ code: string }>("/api/tables", { body: { name: "Fresh" }, cookie: other });
+    const reply = await request(`/api/tables/${body.code}`, { body: { op: "react", emoji: "👍" }, cookie: other });
+    assert.equal(reply.status, 200, reply.text);
+  });
+
+  test("settings show today's AI spend against the daily cap", async () => {
+    const reply = await request<{ spend: { cost: number; calls: number; cap: number | null } }>("/api/settings", { cookie: await newSession() });
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.body.spend.cost, 0);
+    assert.equal(reply.body.spend.calls, 0);
+    assert.equal(reply.body.spend.cap, Number(process.env.DAILY_SPEND_CAP_USD) || 5);
+  });
+});
+
 describe("tournaments", () => {
   type ViewBody = MatchView & ErrorBody;
   let cookie = "";

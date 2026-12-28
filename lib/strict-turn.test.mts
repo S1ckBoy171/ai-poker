@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ModelRequest } from "./agents.ts";
 import { act, legalize, newGame, startHand, type Game } from "./poker.ts";
+import { SpendCapError } from "./spend-rules.ts";
 import { MAX_CALLS_PER_TURN, playStrictTurn, type StrictTurnInput } from "./strict-turn.ts";
 import { briefing } from "./turn-rules.ts";
 
@@ -177,5 +178,15 @@ describe("a strict turn", () => {
 
     assert.equal(result.end, "cancelled");
     assert.equal(result.move, null);
+  });
+
+  test("at the daily spend cap the turn ends at once, with no move and the cap's message, instead of retrying", async () => {
+    const { ask, requests } = scriptedAsk(new SpendCapError(5), CALL);
+    const result = await turn(ask);
+
+    assert.equal(requests.length, 1);
+    assert.equal(result.end, "spend cap");
+    assert.equal(result.move, null);
+    assert.match(result.message, /Daily AI spend cap of \$5\.00 reached/);
   });
 });

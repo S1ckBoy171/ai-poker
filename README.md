@@ -16,6 +16,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `n
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
+**Limits.** Each account may spend up to `DAILY_SPEND_CAP_USD` (default $5, `off` for none) on AI calls per UTC day, counted from each call's estimated cost (an unpriced model counts at the dearest list price). At the cap, house bots play the Bots table's seats, agents check or fold, and Test and the model check are refused until midnight UTC; the My keys page shows today's total. The app's own routes have per-account request limits (`lib/rate-rules.ts`), and sign-up and sign-in have per-address ones (`lib/auth.ts`). Both are stored in Postgres, so a restart doesn't reset them.
+
 Every response carries security headers (CSP, HSTS, X-Frame-Options and others, set in `next.config.ts`). If you add a script, frame or connection to another site, add that site to the CSP there or the browser will block it. `GET /api/health` needs no sign-in and answers 200 `{"ok":true}` when the app can reach the database, 503 when it can't: point a host's health check or an uptime monitor at it. Dependabot (`.github/dependabot.yml`) opens a weekly PR for outdated packages.
 
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.

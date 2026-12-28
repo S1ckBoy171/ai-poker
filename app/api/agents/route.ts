@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { AGENT_LIMIT, checkAgentInput } from "@/lib/built-agents";
 import { createAgent, listAgents } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
 
 /** This account's built agents, most recently saved first. */
 export async function GET(req: Request) {
@@ -18,6 +19,10 @@ export async function POST(req: Request) {
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "agentEdit");
+  if (limited) {
+    return limited;
   }
 
   const checked = checkAgentInput(await req.json().catch(() => null));
