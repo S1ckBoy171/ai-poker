@@ -34,6 +34,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://poker:poker@localhost:5432/poker
       BETTER_AUTH_SECRET: ci-only-secret-not-used-anywhere-else
+      # A production server won't start without its own key encryption key (lib/key-crypto.ts). CI-only, all zeros.
+      KEY_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       BETTER_AUTH_URL: http://127.0.0.1:3000
       # No CAPTCHA in CI: Cloudflare isn't called, and the API test that needs it is skipped.
       TURNSTILE_SECRET_KEY: ""

@@ -4,7 +4,7 @@ No-limit Texas Hold'em against AI agents (Anthropic, OpenAI, OpenRouter) or with
 
 ```bash
 docker compose up -d       # Postgres on localhost:5432
-cp .env.example .env       # then set BETTER_AUTH_SECRET (openssl rand -base64 32)
+cp .env.example .env       # then set BETTER_AUTH_SECRET and KEY_ENCRYPTION_KEY (openssl rand -base64 32 each)
 npm install                # also runs prisma generate
 npx prisma migrate deploy  # create tables
 npm run dev                # http://localhost:3000
@@ -17,6 +17,8 @@ npm run test:e2e           # browser tests (Playwright) against a running server
 GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build`, the API tests and the browser tests (`e2e/`: sign up, a hand at the Bots table on desktop and phone, two friends at a friend table, every home tab) against a fresh Postgres on every pull request and every push to `main`. A failed browser run keeps its report and traces as a build artifact.
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
+
+**Monitoring.** Server errors (any page or API route that throws, failed hand saves, unhandled rejections, crashes) are logged as one JSON line each with `"level":"error"`, and failed AI calls as `"level":"warn"` lines with the provider, model and status. No keys, cookies or passwords ever go in a line. Set `ALERT_WEBHOOK_URL` to a Slack or Discord incoming webhook to get an alert for each kind of error, at most once every 10 minutes per kind (`lib/monitor.ts`).
 
 **Limits.** Each account may spend up to `DAILY_SPEND_CAP_USD` (default $5, `off` for none) on AI calls per UTC day, counted from each call's estimated cost (an unpriced model counts at the dearest list price). At the cap, house bots play the Bots table's seats, agents check or fold, and Test and the model check are refused until midnight UTC; the My keys page shows today's total. The app's own routes have per-account request limits (`lib/rate-rules.ts`), and sign-up and sign-in have per-address ones (`lib/auth.ts`). Both are stored in Postgres, so a restart doesn't reset them.
 
@@ -52,7 +54,7 @@ The match runs on the server (`matches` table, `lib/matches.ts`): it holds the d
 
 **Table settings** (sliders icon) has the table options (5 or 9 seats, pace, chips, blinds, Auto Re-Buy, Auto Top-Off, play or watch, reveal AI cards) and per-seat agents (name, provider, model, reasoning effort, optional own key).
 
-Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY` (or, if it isn't set, one derived from `BETTER_AUTH_SECRET`). Keys saved before encryption are encrypted the first time the server reads keys. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
+Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY`. A production server (`npm start`) won't start without it, since otherwise the key would be derived from `BETTER_AUTH_SECRET` and changing that secret would make every saved key unreadable; `npm run dev` and friends mode only warn and use the derived key. The first time the server reads keys, it encrypts keys saved before encryption and re-encrypts keys saved with the derived key or with `KEY_ENCRYPTION_KEY_PREVIOUS` (to change the key: move the old one there, set the new one, restart once). Keys no known key opens show as "unreadable, save it again" and are counted in the server log. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
 
 You leave a table only with the **Stand up** button (door icon): Back, the home link and closing or reloading the tab ask first, and a reload or a reopened tab carries on with the same game (bot matches and friend tables are kept on the server and found again from your account, on any device). At a friend table, standing up mid-hand folds you when your turn comes and you leave when the hand ends.
 

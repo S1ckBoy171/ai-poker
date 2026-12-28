@@ -5,6 +5,7 @@ import type { Provider } from "./config";
 import { prisma } from "./db";
 import { capCost, parseDailyCap, SpendCapError, utcDay, type SpendToday } from "./spend-rules";
 import type { TokenUsage } from "./usage";
+import { report } from "./monitor";
 
 export const DAILY_CAP_USD = parseDailyCap(process.env.DAILY_SPEND_CAP_USD);
 
@@ -43,6 +44,6 @@ export async function recordSpend(userId: string, provider: Provider, model: str
         input_tokens = ai_spend.input_tokens + EXCLUDED.input_tokens,
         output_tokens = ai_spend.output_tokens + EXCLUDED.output_tokens`;
   } catch (error) {
-    console.error("Could not record AI spend:", error);
+    void report("could not record AI spend", error);
   }
 }
