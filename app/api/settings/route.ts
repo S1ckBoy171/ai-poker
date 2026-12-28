@@ -2,13 +2,17 @@ import { connection } from "next/server";
 import { KEY_ID, normalize, type Config } from "@/lib/config";
 import { getConfig, keyHints, saveSettings } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { spendToday } from "@/lib/spend-cap";
+import type { SpendToday } from "@/lib/spend-rules";
+import { rateLimit } from "@/lib/rate-limit";
 
 const MAX_KEY_LENGTH = 400;
 
-export type SettingsResponse = { config: Config; keys: Record<string, string> }; // keys: id -> masked hint
+// keys: id -> masked hint; spend: AI spend on this account today (UTC) and the daily cap
+export type SettingsResponse = { config: Config; keys: Record<string, string>; spend: SpendToday };
 
 async function settingsFor(userId: string): Promise<SettingsResponse> {
-  return { config: await getConfig(userId), keys: await keyHints(userId) };
+  return { config: await getConfig(userId), keys: await keyHints(userId), spend: await spendToday(userId) };
 }
 
 export async function GET(req: Request) {
@@ -25,6 +29,10 @@ export async function PUT(req: Request) {
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "settings");
+  if (limited) {
+    return limited;
   }
   const body: unknown = await req.json().catch(() => null);
   if (!body || typeof body !== "object") {

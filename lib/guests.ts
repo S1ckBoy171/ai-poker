@@ -18,9 +18,10 @@ export async function tooManyNewGuests(): Promise<boolean> {
 
 /**
  * Delete guests older than a day: first stand them up at their tables (their chips leave with them), then delete
- * the user, which deletes their sessions too. Runs whenever someone starts as a guest, a batch at a time.
+ * the user, which deletes their sessions too. Runs whenever someone starts as a guest, and in the daily clean-up
+ * (lib/cleanup.ts), a batch at a time. Returns how many it deleted.
  */
-export async function deleteExpiredGuests() {
+export async function deleteExpiredGuests(): Promise<number> {
   const expired = await prisma.user.findMany({
     where: { isAnonymous: true, createdAt: { lt: new Date(Date.now() - GUEST_TTL_MS) } },
     select: { id: true },
@@ -29,5 +30,6 @@ export async function deleteExpiredGuests() {
   for (const { id } of expired) {
     await standUpEverywhere(id);
   }
-  await prisma.user.deleteMany({ where: { id: { in: expired.map(({ id }) => id) }, isAnonymous: true } });
+  const { count } = await prisma.user.deleteMany({ where: { id: { in: expired.map(({ id }) => id) }, isAnonymous: true } });
+  return count;
 }

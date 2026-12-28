@@ -3,6 +3,7 @@ import { isKeyRejected } from "@/lib/agents";
 import { PROVIDERS, isProvider, type ModelOption, type Provider } from "@/lib/config";
 import { typedOrSavedKey } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
 
 const MAX = 100; // newest first; OpenRouter alone lists several hundred
 // OpenAI's list also has embedding, audio, image and moderation models that can't play a hand.
@@ -16,6 +17,10 @@ export async function POST(req: Request) {
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "modelLookup");
+  if (limited) {
+    return limited;
   }
 
   const { provider, key: typedKey } = (await req.json().catch(() => ({}))) as { provider?: unknown; key?: unknown };

@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { ownPageOnly } from "@/lib/guard";
 import { listTournaments, matchErrorResponse, startTournament } from "@/lib/match-store";
+import { rateLimit } from "@/lib/rate-limit";
 
 /** Your recent tournaments, newest first, with their standings. */
 export async function GET(req: Request) {
@@ -20,6 +21,10 @@ export async function POST(req: Request) {
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "newMatch");
+  if (limited) {
+    return limited;
   }
   try {
     return Response.json(await startTournament(userId, await req.json().catch(() => null)), { status: 201 });
