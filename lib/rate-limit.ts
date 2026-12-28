@@ -2,6 +2,7 @@
 // restarts and across several app processes. One fixed window per account and rule.
 import { prisma } from "./db";
 import { limitMessage, RATE_RULES, type RateRuleName } from "./rate-rules";
+import { report } from "./monitor";
 
 /**
  * Count one request against the rule. Returns the 429 response to send when the account is over the limit, or null to
@@ -23,7 +24,7 @@ export async function rateLimit(userId: string, name: RateRuleName): Promise<Res
     const retryAfter = Math.max(1, Math.ceil((row.reset_at.getTime() - Date.now()) / 1000));
     return Response.json({ error: limitMessage(rule, retryAfter) }, { status: 429, headers: { "Retry-After": String(retryAfter) } });
   } catch (error) {
-    console.error("Rate limit check failed:", error);
+    void report("rate limit check failed", error); // fail open: the request goes through
     return null;
   }
 }
