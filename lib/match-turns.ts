@@ -5,6 +5,8 @@ import { getAgent, getAgentKey, getKey } from "./db";
 import { capReached, checkSpendCap, DAILY_CAP_USD, recordSpend } from "./spend-cap";
 import { capMessage } from "./spend-rules";
 import type { Decision, MatchSeat } from "./matches";
+import { warn } from "./monitor";
+import { errorFields } from "./monitor-rules";
 import { describe, houseBot, parseReply, viewFor, type Game } from "./poker";
 import { playStrictTurn, type StrictTurnResult } from "./strict-turn";
 import { timeoutMove, turnOptions } from "./turn-rules";
@@ -66,6 +68,7 @@ async function playBot(userId: string, seat: Extract<MatchSeat, { kind: "bot" }>
     if (signal.aborted) {
       return cancelled(startedAt);
     }
+    warn("AI call failed", { seat: "bot", provider: agent.provider, model: agent.model, ...errorFields(e) });
     return fallback((e as Error).message);
   }
 }
@@ -97,6 +100,10 @@ async function playStrict(userId: string, player: StrictPlayer, game: Game, sign
   });
   if (result.end === "cancelled") {
     return cancelled(startedAt);
+  }
+  const failed = result.attempts.filter((attempt) => attempt.verdict === "provider error");
+  if (failed.length) {
+    warn("AI call failed", { seat: "strict", provider: player.provider, model: player.model, end: result.end, failedCalls: failed.length, error: failed.at(-1)?.reason });
   }
   const rejected = result.attempts.filter((attempt) => attempt.verdict !== "accepted").length;
   return {

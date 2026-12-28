@@ -4,6 +4,7 @@
 // once (several instances) do no harm, and no lock is needed.
 import { prisma } from "./db";
 import { deleteExpiredGuests } from "./guests";
+import { info, report } from "./monitor";
 
 const DAY_MS = 86_400_000;
 export const TABLE_IDLE_DAYS = 7; // a friend table with no move, join or chat for a week
@@ -52,8 +53,8 @@ export function scheduleCleanup() {
   const everyMs = hours * 3_600_000;
   const run = () =>
     cleanUp()
-      .then((counts) => console.log(JSON.stringify({ time: new Date().toISOString(), level: "info", event: "cleanup", ...counts })))
-      .catch((error) => console.error("cleanup failed:", error));
+      .then((counts) => info("cleanup", counts))
+      .catch((error) => report("cleanup failed", error));
   setTimeout(run, 60_000).unref();
   setInterval(run, everyMs).unref();
 }

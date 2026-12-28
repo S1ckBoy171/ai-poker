@@ -8,6 +8,7 @@ import { chatViewFor, cleanMessage, isReaction, say, type ChatBubble, type ChatM
 import { TURN_MS, hostSeat, markSeen, playForAbsentPlayers, runTimers, seatOf, type TableData } from "./table-rules";
 import { tableChanged } from "./table-events";
 import { joinSeat } from "./table-shape";
+import { report } from "./monitor";
 
 const MAX_SEATS = 9;
 const UPDATE_ATTEMPTS = 5;
@@ -128,7 +129,7 @@ async function saveFinishedHand(before: Game | null, ended: TableData["endedHand
     }
     return [{ userId, gameId: game.id, hand: { ...handRecord(game, seat), table: "friends" as const } }];
   });
-  await saveHands(hands).catch((error) => console.error("could not save a friend-table hand", error));
+  await saveHands(hands).catch((error) => report("could not save a friend-table hand", error));
 }
 
 export async function createTable(userId: string, name: unknown, stack: unknown, bb: unknown, avatar?: unknown) {

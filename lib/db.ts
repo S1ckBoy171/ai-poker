@@ -5,6 +5,7 @@ import { normalize, type Config, type Effort, type Provider } from "./config";
 import { PrismaClient, type Prisma } from "./generated/prisma/client";
 import { decryptKey, encryptKey, openKey } from "./key-crypto";
 import type { HandRecord } from "./poker";
+import { report } from "./monitor";
 
 // One client per process; dev hot reload would otherwise open a new pool on every edit.
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
@@ -47,7 +48,7 @@ function encryptLegacyKeys(): Promise<void> {
     }
   })().catch((error) => {
     legacyKeysEncrypted = undefined; // try again on the next read
-    console.error("Could not encrypt saved API keys:", error);
+    void report("could not encrypt saved API keys", error);
   });
   return legacyKeysEncrypted;
 }
