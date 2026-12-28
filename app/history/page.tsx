@@ -58,7 +58,7 @@ async function Hands() {
       <StatsTable stats={playerStats(rows.map((row) => row.hand))} hands={rows.length} />
       {[...games.values()].map((hands) => {
         const firstHand = hands[hands.length - 1]; // newest first, so the game's first hand is last
-        const kind = firstHand.hand.table === "friends" ? "FRIEND TABLE" : "BOT MATCH";
+        const kind = { friends: "FRIEND TABLE", tournament: "TOURNAMENT", bots: "BOT MATCH" }[firstHand.hand.table ?? "bots"];
         const spends = hands.flatMap(({ hand }) => (hand.spend?.calls ? [hand.spend] : []));
         const gameSpend = spends.length ? sumSpend(spends) : null;
         return (
