@@ -148,6 +148,36 @@ describe("signed-out visitors", () => {
   });
 });
 
+describe("health, headers and error pages", () => {
+  test("the health check is open and reports the database as reachable", async () => {
+    const response = await fetch(`${BASE_URL}/api/health`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  });
+
+  test("pages and API replies carry the security headers", async () => {
+    for (const path of ["/login", "/api/health"]) {
+      const { headers } = await fetch(BASE_URL + path);
+      const csp = headers.get("content-security-policy") ?? "";
+      assert.match(csp, /default-src 'self'/, path);
+      assert.match(csp, /frame-ancestors 'none'/, path);
+      assert.equal(headers.get("x-frame-options"), "DENY", path);
+      assert.equal(headers.get("x-content-type-options"), "nosniff", path);
+      assert.equal(headers.get("referrer-policy"), "strict-origin-when-cross-origin", path);
+      assert.match(headers.get("strict-transport-security") ?? "", /max-age=\d+/, path);
+      assert.equal(headers.get("x-powered-by"), null, path);
+    }
+  });
+
+  test("an unknown page shows the app's own not-found page", async () => {
+    const reply = await request(`/no-such-page-${randomUUID()}`, { cookie: await newSession() });
+    assert.equal(reply.status, 404);
+    assert.match(reply.text, /Page not found/);
+    assert.match(reply.text, /Back to the lobby/);
+  });
+});
+
 describe("accounts", () => {
   test("creating an account needs the CAPTCHA", { skip: !CAPTCHA_CONFIGURED && "TURNSTILE_SECRET_KEY is not set" }, async () => {
     const reply = await request<AuthBody>("/api/auth/sign-up/email", {
@@ -581,8 +611,9 @@ describe("the Bots table runs on the server", () => {
     view = await stepUntil(view, (current) => current.game.street === "done");
     const page = await request("/history", { cookie });
     assert.ok(page.text.includes(DEFAULTS.agents[0].name), "the hand is in the history");
-    view = await stepUntil(view, (current) => current.game.hand === 2);
-    assert.equal(view.game.street === "done" || view.game.turn >= 0, true);
+    // heads-up with no rebuys, one bot can take every chip in the first hand, and then the match is over
+    view = await stepUntil(view, (current) => current.game.hand === 2 || current.over);
+    assert.equal(view.over || view.game.street === "done" || view.game.turn >= 0, true);
   });
 
   test("your saved agent plays your seat on the server; with no key it checks or folds and Table talk says why", async () => {
@@ -614,6 +645,41 @@ describe("the Bots table runs on the server", () => {
     const { body: view } = await table();
     assert.equal((await request("/api/match", { method: "DELETE", cookie })).status, 200);
     assert.equal((await request(`/api/matches/${view.id}`, { cookie })).status, 404);
+  });
+});
+
+describe("rate limits and the daily spend cap", () => {
+  test("chat at a friend table is limited to 20 a minute per account", async () => {
+    const host = await newSession("Chatty");
+    const { body } = await request<{ code: string }>("/api/tables", { body: { name: "Chatty" }, cookie: host });
+    let last: Reply<ErrorBody> | undefined;
+    for (let sent = 0; sent < 21; sent++) {
+      await sleep(750); // past the table's own gap between one player's messages
+      last = await request(`/api/tables/${body.code}`, { body: { op: "react", emoji: "👍" }, cookie: host });
+      if (sent < 20) {
+        assert.equal(last.status, 200, `message ${sent + 1}: ${last.text}`);
+      }
+    }
+    assert.equal(last?.status, 429);
+    assert.match(last?.body.error ?? "", /^Too many chat messages and reactions: the limit is 20 per minute\. Try again in \d+ s\.$/);
+    // other table actions have their own allowance
+    const stand = await request(`/api/tables/${body.code}`, { body: { op: "stand" }, cookie: host });
+    assert.equal(stand.status, 200, stand.text);
+  });
+
+  test("the limit is per account: another account still gets through", async () => {
+    const other = await newSession("Fresh");
+    const { body } = await request<{ code: string }>("/api/tables", { body: { name: "Fresh" }, cookie: other });
+    const reply = await request(`/api/tables/${body.code}`, { body: { op: "react", emoji: "👍" }, cookie: other });
+    assert.equal(reply.status, 200, reply.text);
+  });
+
+  test("settings show today's AI spend against the daily cap", async () => {
+    const reply = await request<{ spend: { cost: number; calls: number; cap: number | null } }>("/api/settings", { cookie: await newSession() });
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.body.spend.cost, 0);
+    assert.equal(reply.body.spend.calls, 0);
+    assert.equal(reply.body.spend.cap, Number(process.env.DAILY_SPEND_CAP_USD) || 5);
   });
 });
 

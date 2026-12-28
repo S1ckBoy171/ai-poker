@@ -2,6 +2,9 @@ import { askAgent, isKeyRejected } from "@/lib/agents";
 import { EFFORTS, PROVIDERS, isProvider, type Effort } from "@/lib/config";
 import { typedOrSavedKey } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
+import { capReached, DAILY_CAP_USD, recordSpend } from "@/lib/spend-cap";
+import { capMessage } from "@/lib/spend-rules";
 
 const MAX_MODEL_LENGTH = 120;
 const CHECK_PROMPT = 'This is a connection check. Reply with only {"action":"check"}.';
@@ -17,6 +20,10 @@ export async function POST(req: Request) {
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "modelLookup");
+  if (limited) {
+    return limited;
   }
 
   const body = (await req.json().catch(() => ({}))) as { provider?: unknown; model?: unknown; effort?: unknown; key?: unknown };
@@ -34,9 +41,14 @@ export async function POST(req: Request) {
     return Response.json({ error: `Enter your ${label} API key.` }, { status: 400 });
   }
 
+  if (await capReached(userId)) {
+    return Response.json({ error: capMessage(DAILY_CAP_USD) }, { status: 429 });
+  }
+
   try {
     const agent = { name: "Check", provider, model, effort };
-    await askAgent({ agent, key, prompt: CHECK_PROMPT, signal: req.signal });
+    const reply = await askAgent({ agent, key, prompt: CHECK_PROMPT, signal: req.signal });
+    await recordSpend(userId, provider, model, reply.usage);
     return Response.json({ ok: true });
   } catch (e) {
     if (isKeyRejected(e)) {

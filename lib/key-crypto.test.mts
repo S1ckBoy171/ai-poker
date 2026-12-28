@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { beforeEach, describe, test } from "node:test";
-import { decryptKey, encryptKey, isEncrypted, resetKeyCache } from "./key-crypto.ts";
+import { decryptKey, encryptKey, isEncrypted, keySetupProblem, openKey, resetKeyCache } from "./key-crypto.ts";
 
 const KEY = "sk-ant-api03-example-key-1234";
 
 describe("API keys at rest", () => {
   beforeEach(() => {
     process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+    delete process.env.KEY_ENCRYPTION_KEY_PREVIOUS;
     resetKeyCache();
   });
 
@@ -58,5 +59,53 @@ describe("API keys at rest", () => {
     process.env.KEY_ENCRYPTION_KEY = randomBytes(16).toString("base64");
     resetKeyCache();
     assert.throws(() => encryptKey(KEY, "user-1", "anthropic"), /32 bytes/);
+  });
+
+  test("keys saved with the key derived from BETTER_AUTH_SECRET still open once KEY_ENCRYPTION_KEY is set, marked for rewriting", () => {
+    delete process.env.KEY_ENCRYPTION_KEY;
+    process.env.BETTER_AUTH_SECRET = "test-secret";
+    resetKeyCache();
+    const old = encryptKey(KEY, "user-1", "anthropic");
+
+    process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+    resetKeyCache();
+    assert.deepEqual(openKey(old, "user-1", "anthropic"), { plain: KEY, stale: true });
+    const rewritten = encryptKey(KEY, "user-1", "anthropic");
+    assert.deepEqual(openKey(rewritten, "user-1", "anthropic"), { plain: KEY, stale: false });
+  });
+
+  test("rotating: KEY_ENCRYPTION_KEY_PREVIOUS still opens keys saved with the old key", () => {
+    const oldKey = process.env.KEY_ENCRYPTION_KEY;
+    const stored = encryptKey(KEY, "user-1", "anthropic");
+    process.env.KEY_ENCRYPTION_KEY = randomBytes(32).toString("base64");
+    process.env.KEY_ENCRYPTION_KEY_PREVIOUS = oldKey;
+    resetKeyCache();
+    assert.deepEqual(openKey(stored, "user-1", "anthropic"), { plain: KEY, stale: true });
+
+    delete process.env.KEY_ENCRYPTION_KEY_PREVIOUS;
+    resetKeyCache();
+    assert.deepEqual(openKey(stored, "user-1", "anthropic"), { plain: undefined, stale: false });
+  });
+
+  test("plaintext keys from before encryption are marked for rewriting", () => {
+    assert.deepEqual(openKey(KEY, "user-1", "anthropic"), { plain: KEY, stale: true });
+  });
+});
+
+describe("key setup check at server start", () => {
+  const good = randomBytes(32).toString("base64");
+
+  test("production needs KEY_ENCRYPTION_KEY; friends mode and development only warn", () => {
+    assert.equal(keySetupProblem({ NODE_ENV: "production", BETTER_AUTH_SECRET: "s" })?.level, "error");
+    assert.match(keySetupProblem({ NODE_ENV: "production" })?.message ?? "", /openssl rand -base64 32/);
+    assert.equal(keySetupProblem({ NODE_ENV: "production", FRIENDS_ONLY: "1" })?.level, "warning");
+    assert.equal(keySetupProblem({ NODE_ENV: "development" })?.level, "warning");
+    assert.equal(keySetupProblem({ NODE_ENV: "production", KEY_ENCRYPTION_KEY: good }), null);
+  });
+
+  test("a malformed key is an error anywhere", () => {
+    const short = randomBytes(16).toString("base64");
+    assert.equal(keySetupProblem({ NODE_ENV: "development", KEY_ENCRYPTION_KEY: short })?.level, "error");
+    assert.equal(keySetupProblem({ NODE_ENV: "production", KEY_ENCRYPTION_KEY: good, KEY_ENCRYPTION_KEY_PREVIOUS: short })?.level, "error");
   });
 });

@@ -4,6 +4,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { PROVIDERS, PROVIDER_IDS, guessProvider, isProvider, type Provider } from "@/lib/config";
 import { fetchJson } from "@/lib/fetch-json";
+import type { SpendToday } from "@/lib/spend-rules";
+import { formatCost } from "@/lib/usage";
 import type { SettingsResponse } from "../api/settings/route";
 import type { KeyEdits } from "../settings";
 
@@ -18,6 +20,7 @@ function keyName(id: string): string {
 
 export function MyKeys() {
   const [hints, setHints] = useState<Record<string, string> | null>(null); // key id -> masked saved key; null until loaded
+  const [spend, setSpend] = useState<SpendToday | null>(null);
   const [provider, setProvider] = useState<Provider>("anthropic");
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
@@ -26,7 +29,10 @@ export function MyKeys() {
 
   useEffect(() => {
     fetchJson<SettingsResponse>("/api/settings")
-      .then(({ keys }) => setHints(keys))
+      .then(({ keys, spend }) => {
+        setHints(keys);
+        setSpend(spend);
+      })
       .catch((e) => setError(`Could not load your keys: ${e.message}`));
   }, []);
 
@@ -116,6 +122,8 @@ export function MyKeys() {
         </ul>
       </section>
 
+      {spend && <SpendLine spend={spend} />}
+
       <section aria-labelledby="add-key-title" className="mt-8">
         <h2 id="add-key-title" className="font-display text-2xl tracking-wide text-white">
           ADD A KEY
@@ -156,5 +164,20 @@ export function MyKeys() {
         </p>
       )}
     </div>
+  );
+}
+
+/** Today's AI spend on your keys against the daily cap, which stops AI turns until midnight UTC once reached. */
+function SpendLine({ spend }: { spend: SpendToday }) {
+  const spent = spend.cost ? formatCost(spend.cost) : "$0";
+  if (spend.cap === null) {
+    return <p className="mt-6 text-sm text-cream/70">AI spend today: {spent} (no daily cap on this server).</p>;
+  }
+  const capped = spend.cost >= spend.cap;
+  return (
+    <p className={`mt-6 text-sm ${capped ? "text-red-200" : "text-cream/70"}`}>
+      AI spend today: {spent} of the {formatCost(spend.cap).replace("~", "")} daily cap.{" "}
+      {capped ? "AI turns are paused until midnight UTC: house bots play and agents check or fold." : "Resets at midnight UTC."}
+    </p>
   );
 }

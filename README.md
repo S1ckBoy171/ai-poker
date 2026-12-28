@@ -4,7 +4,7 @@ No-limit Texas Hold'em against AI agents (Anthropic, OpenAI, OpenRouter) or with
 
 ```bash
 docker compose up -d       # Postgres on localhost:5432
-cp .env.example .env       # then set BETTER_AUTH_SECRET (openssl rand -base64 32)
+cp .env.example .env       # then set BETTER_AUTH_SECRET and KEY_ENCRYPTION_KEY (openssl rand -base64 32 each)
 npm install                # also runs prisma generate
 npx prisma migrate deploy  # create tables
 npm run dev                # http://localhost:3000
@@ -16,7 +16,11 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `n
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
-**Clean-up.** Once a day (a minute after the server starts, then every `CLEANUP_EVERY_HOURS`, default 24, `off` for never) the server deletes guests past their day, friend tables untouched for 7 days, finished or stopped matches after 7 days and abandoned running ones after 30, and expired sessions (`lib/cleanup.ts`). Hand history is kept. A Postgres advisory lock keeps two processes from running it at once.
+**Limits.** Each account may spend up to `DAILY_SPEND_CAP_USD` (default $5, `off` for none) on AI calls per UTC day, counted from each call's estimated cost (an unpriced model counts at the dearest list price). At the cap, house bots play the Bots table's seats, agents check or fold, and Test and the model check are refused until midnight UTC; the My keys page shows today's total. The app's own routes have per-account request limits (`lib/rate-rules.ts`), and sign-up and sign-in have per-address ones (`lib/auth.ts`). Both are stored in Postgres, so a restart doesn't reset them.
+
+Every response carries security headers (CSP, HSTS, X-Frame-Options and others, set in `next.config.ts`). If you add a script, frame or connection to another site, add that site to the CSP there or the browser will block it. `GET /api/health` needs no sign-in and answers 200 `{"ok":true}` when the app can reach the database, 503 when it can't: point a host's health check or an uptime monitor at it. Dependabot (`.github/dependabot.yml`) opens a weekly PR for outdated packages.
+
+**Clean-up.** Once a day (a minute after the server starts, then every `CLEANUP_EVERY_HOURS`, default 24, `off` for never) the server deletes guests past their day, friend tables untouched for 7 days, finished or stopped matches after 7 days and abandoned running ones after 30, and expired sessions (`lib/cleanup.ts`). Hand history is kept. Every step is a plain delete of old rows, so two processes running it at once do no harm.
 
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
@@ -48,7 +52,7 @@ The match runs on the server (`matches` table, `lib/matches.ts`): it holds the d
 
 **Table settings** (sliders icon) has the table options (5 or 9 seats, pace, chips, blinds, Auto Re-Buy, Auto Top-Off, play or watch, reveal AI cards) and per-seat agents (name, provider, model, reasoning effort, optional own key).
 
-Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY` (or, if it isn't set, one derived from `BETTER_AUTH_SECRET`). Keys saved before encryption are encrypted the first time the server reads keys. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
+Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY`. A production server (`npm start`) won't start without it, since otherwise the key would be derived from `BETTER_AUTH_SECRET` and changing that secret would make every saved key unreadable; `npm run dev` and friends mode only warn and use the derived key. The first time the server reads keys, it encrypts keys saved before encryption and re-encrypts keys saved with the derived key or with `KEY_ENCRYPTION_KEY_PREVIOUS` (to change the key: move the old one there, set the new one, restart once). Keys no known key opens show as "unreadable, save it again" and are counted in the server log. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
 
 You leave a table only with the **Stand up** button (door icon): Back, the home link and closing or reloading the tab ask first, and a reload or a reopened tab carries on with the same game (bot matches and friend tables are kept on the server and found again from your account, on any device). At a friend table, standing up mid-hand folds you when your turn comes and you leave when the hand ends.
 
@@ -90,5 +94,6 @@ npm run friends   # listens on all interfaces; friends open http://<your-ip>:300
 - `app/table.tsx`: the shared table UI (seats, chip animations, action bar with timer and F/C/R keys, stats, log, sounds)
 - `app/settings.tsx`, `app/ui.tsx`: bot-match settings modal; shared cards and icons
 - `app/history/page.tsx`: hand history of bot matches
+- `app/error.tsx`, `app/global-error.tsx`, `app/not-found.tsx`, `app/error-card.tsx`: the app's own crash and not-found pages
 - `app/agent-builder.tsx`, `app/agent-nodes.tsx`, `app/agent-panels.tsx`, `app/agent-test.tsx`: Build Your Agent (canvas, nodes, settings panel, Test)
-- `app/api/`: `agent` (calls a provider), `agents` (built agents and their Test), `models` (lists a key's models), `settings`, `hands`, `tables`
+- `app/api/`: `agent` (calls a provider), `agents` (built agents and their Test), `models` (lists a key's models), `settings`, `hands`, `tables`, `health`

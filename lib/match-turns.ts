@@ -2,6 +2,8 @@
 import { askAgent, callModel, type ModelRequest } from "./agents";
 import { PROVIDERS, type Effort, type Provider } from "./config";
 import { getAgent, getAgentKey, getKey } from "./db";
+import { capReached, checkSpendCap, DAILY_CAP_USD, recordSpend } from "./spend-cap";
+import { capMessage } from "./spend-rules";
 import type { Decision, MatchSeat } from "./matches";
 import { describe, houseBot, parseReply, viewFor, type Game } from "./poker";
 import { playStrictTurn, type StrictTurnResult } from "./strict-turn";
@@ -47,8 +49,12 @@ async function playBot(userId: string, seat: Extract<MatchSeat, { kind: "bot" }>
   if (!key) {
     return fallback(`no ${PROVIDERS[agent.provider].label} API key saved`);
   }
+  if (await capReached(userId)) {
+    return fallback(capMessage(DAILY_CAP_USD).replace(/\.$/, ""));
+  }
   try {
     const reply = await askAgent({ agent: { ...agent, name }, key, prompt: describe(game), signal });
+    await recordSpend(userId, agent.provider, agent.model, reply.usage);
     const usage: Usage = { inputTokens: reply.usage.inputTokens, outputTokens: reply.usage.outputTokens, cost: estimateCost(agent.provider, agent.model, reply.usage) };
     const parsed = parseReply(reply.text);
     if (!parsed) {
@@ -74,7 +80,9 @@ async function playStrict(userId: string, player: StrictPlayer, game: Game, sign
   }
   let spend = NO_SPEND;
   const ask = async (request: ModelRequest) => {
+    await checkSpendCap(userId); // throws once at the cap, which ends the turn
     const reply = await callModel(request);
+    await recordSpend(userId, player.provider, player.model, reply.usage);
     spend = addSpend(spend, { ...reply.usage, cost: estimateCost(player.provider, player.model, reply.usage) });
     return reply.text;
   };
