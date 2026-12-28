@@ -3,7 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { AGENT_LIMIT, type AgentInput, type AgentLayout, type AgentSummary, type SavedAgent } from "./built-agents";
 import { normalize, type Config, type Effort, type Provider } from "./config";
 import { PrismaClient, type Prisma } from "./generated/prisma/client";
-import { decryptKey, encryptKey } from "./key-crypto";
+import { decryptKey, encryptKey, openKey } from "./key-crypto";
 import type { HandRecord } from "./poker";
 
 // One client per process; dev hot reload would otherwise open a new pool on every edit.
@@ -18,18 +18,32 @@ type KeyRow = { userId: string; id: string; key: string };
 const plainKey = (row: KeyRow | null | undefined) => (row ? decryptKey(row.key, row.userId, row.id) : undefined);
 
 /**
- * Encrypt keys saved before encryption came in, once per server process, before the first key is read. Each row is
- * only rewritten if it still holds the same plaintext, so a key saved meanwhile is left alone.
+ * Once per server process, before the first key is read: encrypt keys saved before encryption came in, and re-encrypt
+ * keys saved with an older encryption key (see lib/key-crypto.ts) with the current one. Each row is only rewritten if
+ * it still holds what was read, so a key saved meanwhile is left alone. Keys no known encryption key opens are counted
+ * in the server log, since that means KEY_ENCRYPTION_KEY or BETTER_AUTH_SECRET changed.
  */
 let legacyKeysEncrypted: Promise<void> | undefined;
 function encryptLegacyKeys(): Promise<void> {
   legacyKeysEncrypted ??= (async () => {
-    const rows = await prisma.apiKey.findMany({ where: { NOT: { key: { startsWith: "v1." } } } });
+    const rows = await prisma.apiKey.findMany();
+    let unreadable = 0;
     for (const row of rows) {
-      await prisma.apiKey.updateMany({
-        where: { userId: row.userId, id: row.id, key: row.key },
-        data: { key: encryptKey(row.key, row.userId, row.id) },
-      });
+      const { plain, stale } = openKey(row.key, row.userId, row.id);
+      if (plain === undefined) {
+        unreadable++;
+      } else if (stale) {
+        await prisma.apiKey.updateMany({
+          where: { userId: row.userId, id: row.id, key: row.key },
+          data: { key: encryptKey(plain, row.userId, row.id) },
+        });
+      }
+    }
+    if (unreadable) {
+      console.error(
+        `${unreadable} saved API key(s) can't be decrypted: KEY_ENCRYPTION_KEY or BETTER_AUTH_SECRET has changed. ` +
+          "Put the old KEY_ENCRYPTION_KEY in KEY_ENCRYPTION_KEY_PREVIOUS (or restore the old BETTER_AUTH_SECRET) and restart, or have those players save their keys again.",
+      );
     }
   })().catch((error) => {
     legacyKeysEncrypted = undefined; // try again on the next read

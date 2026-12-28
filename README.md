@@ -4,7 +4,7 @@ No-limit Texas Hold'em against AI agents (Anthropic, OpenAI, OpenRouter) or with
 
 ```bash
 docker compose up -d       # Postgres on localhost:5432
-cp .env.example .env       # then set BETTER_AUTH_SECRET (openssl rand -base64 32)
+cp .env.example .env       # then set BETTER_AUTH_SECRET and KEY_ENCRYPTION_KEY (openssl rand -base64 32 each)
 npm install                # also runs prisma generate
 npx prisma migrate deploy  # create tables
 npm run dev                # http://localhost:3000
@@ -50,7 +50,7 @@ The match runs on the server (`matches` table, `lib/matches.ts`): it holds the d
 
 **Table settings** (sliders icon) has the table options (5 or 9 seats, pace, chips, blinds, Auto Re-Buy, Auto Top-Off, play or watch, reveal AI cards) and per-seat agents (name, provider, model, reasoning effort, optional own key).
 
-Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY` (or, if it isn't set, one derived from `BETTER_AUTH_SECRET`). Keys saved before encryption are encrypted the first time the server reads keys. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
+Keys and settings are saved in Postgres (`settings` and `api_keys` tables). Keys are encrypted with AES-256-GCM, tied to their account and key id (`lib/key-crypto.ts`), with the key from `KEY_ENCRYPTION_KEY`. A production server (`npm start`) won't start without it, since otherwise the key would be derived from `BETTER_AUTH_SECRET` and changing that secret would make every saved key unreadable; `npm run dev` and friends mode only warn and use the derived key. The first time the server reads keys, it encrypts keys saved before encryption and re-encrypts keys saved with the derived key or with `KEY_ENCRYPTION_KEY_PREVIOUS` (to change the key: move the old one there, set the new one, restart once). Keys no known key opens show as "unreadable, save it again" and are counted in the server log. **My keys** also has **Delete account**, which takes your password and removes the account with its settings, keys, hand history and agents. Keys never go back to the browser: the UI only sees masked hints, and the server looks up the key for each seat itself. Seats without a working key are played by a simple house bot, and the error shows in **Table talk**.
 
 You leave a table only with the **Stand up** button (door icon): Back, the home link and closing or reloading the tab ask first, and a reload or a reopened tab carries on with the same game (bot matches and friend tables are kept on the server and found again from your account, on any device). At a friend table, standing up mid-hand folds you when your turn comes and you leave when the hand ends.
 
