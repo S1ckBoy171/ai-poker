@@ -611,8 +611,9 @@ describe("the Bots table runs on the server", () => {
     view = await stepUntil(view, (current) => current.game.street === "done");
     const page = await request("/history", { cookie });
     assert.ok(page.text.includes(DEFAULTS.agents[0].name), "the hand is in the history");
-    view = await stepUntil(view, (current) => current.game.hand === 2);
-    assert.equal(view.game.street === "done" || view.game.turn >= 0, true);
+    // heads-up with no rebuys, one bot can take every chip in the first hand, and then the match is over
+    view = await stepUntil(view, (current) => current.game.hand === 2 || current.over);
+    assert.equal(view.over || view.game.street === "done" || view.game.turn >= 0, true);
   });
 
   test("your saved agent plays your seat on the server; with no key it checks or folds and Table talk says why", async () => {
