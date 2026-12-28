@@ -32,6 +32,7 @@ import {
   type MatchView,
 } from "./matches";
 import type { Action } from "./poker";
+import { report } from "./monitor";
 
 const UPDATE_ATTEMPTS = 5;
 const BUSY_WAIT_MS = 2000; // a step that finds another request playing the turn waits this long before answering
@@ -137,7 +138,7 @@ function addFinished(record: MatchRecord, hand: FinishedHand | null) {
 async function saveFinished(record: MatchRecord) {
   const hands = record.finished.map((finished) => ({ userId: record.userId, gameId: finished.game.id, hand: historyRecord(record.data, finished) }));
   if (hands.length) {
-    await saveHands(hands).catch((error) => console.error("could not save a match hand", error));
+    await saveHands(hands).catch((error) => report("could not save a match hand", error));
   }
 }
 

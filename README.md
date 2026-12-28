@@ -16,6 +16,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `n
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
+**Monitoring.** Server errors (any page or API route that throws, failed hand saves, unhandled rejections, crashes) are logged as one JSON line each with `"level":"error"`, and failed AI calls as `"level":"warn"` lines with the provider, model and status. No keys, cookies or passwords ever go in a line. Set `ALERT_WEBHOOK_URL` to a Slack or Discord incoming webhook to get an alert for each kind of error, at most once every 10 minutes per kind (`lib/monitor.ts`).
+
 Any Postgres works: point `DATABASE_URL` at it. After editing `prisma/schema.prisma`, run `npx prisma migrate dev --name <change>` then `npx prisma generate`.
 
 ## Accounts
