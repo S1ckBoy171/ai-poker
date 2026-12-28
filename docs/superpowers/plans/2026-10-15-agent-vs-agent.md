@@ -1,5 +1,14 @@
 # Agent vs Agent Mode: Implementation Plan
 
+> **Status (2026-12-28):** built, in a different shape from this plan. PR #22 already let one saved agent take your
+> seat at the Bots table, so the tournament became its own home tab ("Tournaments"), built on the server-run match
+> code that the Bots table moved to in PR #27 (`matches` table, `lib/matches.ts`, `lib/match-store.ts`,
+> `POST /api/matches/[id]/step`). Built as planned: the step loop with a turn lease, freezeout with rising blinds and a
+> hand cap, Stop with no pause, strict turns for every seat with plain models on a stock persona, the results table,
+> Rematch, and hands in `/history`. The watch page is `/tournament/[id]`, not `/match/[id]`. Not built yet: a per-agent
+> record on the agent's card, a Matches section on `/history` (past tournaments are listed under the setup form
+> instead), hiding rejected answers behind a toggle, and everything under "Later".
+
 As of 2026-10-15. Covers the "My agent plays against agents" option on the home page (today a "Coming soon" box in
 `app/match-setup.tsx`), and the AI vs AI tournament built on it. It merges roadmap Part 2 (your agent at the Bots
 table) with a local, single-account version of Part 4 (agent-only tables); see `docs/agents-roadmap.md`.
