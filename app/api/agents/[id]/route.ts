@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { checkAgentInput } from "@/lib/built-agents";
 import { deleteAgent, getAgent, updateAgent } from "@/lib/db";
 import { ownPageOnly } from "@/lib/guard";
+import { rateLimit } from "@/lib/rate-limit";
 
 // Another account's agent id gets the same answer as an id that doesn't exist.
 const notFound = () => Response.json({ error: "No agent with that id." }, { status: 404 });
@@ -24,6 +25,10 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/agents/[id]">) {
   if (userId instanceof Response) {
     return userId;
   }
+  const limited = await rateLimit(userId, "agentEdit");
+  if (limited) {
+    return limited;
+  }
   const { id } = await ctx.params;
 
   const checked = checkAgentInput(await req.json().catch(() => null));
@@ -44,6 +49,10 @@ export async function DELETE(req: Request, ctx: RouteContext<"/api/agents/[id]">
   const userId = await ownPageOnly(req);
   if (userId instanceof Response) {
     return userId;
+  }
+  const limited = await rateLimit(userId, "agentEdit");
+  if (limited) {
+    return limited;
   }
   const { id } = await ctx.params;
   const deleted = await deleteAgent(userId, id);

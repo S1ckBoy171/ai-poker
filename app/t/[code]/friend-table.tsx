@@ -31,7 +31,7 @@ import { ChatPanel } from "./chat-panel";
 
 const COLORS = ["#e8c27a", "#d97757", "#10a37f", "#7c7ff5", "#e05d8a", "#3fa7d6", "#9ccc65", "#ffb74d", "#ba68c8"];
 const MAX_SEATS = 9;
-const POLL_MS = 1000;
+const RECONNECT_MS = 2000; // after the live connection is refused (signed out, table gone), read once and try again
 const COPIED_MS = 2000; // how long "LINK COPIED" shows
 
 /** A player's color goes with their chair, so it stays theirs when someone joins and seat numbers shift. */
@@ -86,34 +86,42 @@ export function FriendTable() {
     });
     setError("");
   };
-  const showFromPoll = useEffectEvent(show);
+  const showPushed = useEffectEvent(show);
 
-  // Every player polls the table each second; the server also runs turn timeouts and the next deal on these reads.
-  // The next poll is scheduled only once the last one is back, so a slow server never gets a pile of overlapping
-  // reads, and an older reply can't land after a newer one.
+  // The server pushes the table to each player as it changes (server-sent events from /api/tables/[code]/events) and
+  // runs the turn timeouts and the next deal itself. The browser reconnects on its own after a dropped connection; if
+  // the server refuses it outright, one plain read shows why, and a new connection is tried a little later.
   useEffect(() => {
     let mounted = true;
-    let next: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      try {
-        const latest = await fetchJson<View>(`/api/tables/${code}`, { cache: "no-store" });
+    let source: EventSource | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      source = new EventSource(`/api/tables/${code}/events`);
+      source.onmessage = (event) => {
         if (mounted) {
-          showFromPoll(latest);
+          showPushed(JSON.parse(event.data) as View);
         }
-      } catch (e) {
+      };
+      source.addEventListener("gone", (event) => {
         if (mounted) {
-          setError((e as Error).message);
+          setError((JSON.parse((event as MessageEvent).data) as { error: string }).error);
         }
-      }
-      if (mounted) {
-        // ponytail: a full read every second per player; switch to server-sent events if tables get busy
-        next = setTimeout(poll, POLL_MS);
-      }
+      });
+      source.onerror = () => {
+        if (!mounted || source?.readyState !== EventSource.CLOSED) {
+          return; // the browser is reconnecting by itself
+        }
+        fetchJson<View>(`/api/tables/${code}`, { cache: "no-store" })
+          .then((latest) => mounted && showPushed(latest))
+          .catch((e) => mounted && setError((e as Error).message));
+        retry = setTimeout(connect, RECONNECT_MS);
+      };
     };
-    poll();
+    connect();
     return () => {
       mounted = false;
-      clearTimeout(next);
+      source?.close();
+      clearTimeout(retry);
     };
   }, [code]);
 

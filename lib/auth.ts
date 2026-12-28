@@ -76,6 +76,7 @@ export const auth = betterAuth({
   },
   rateLimit: {
     enabled: true, // Better Auth only turns it on in production by default
+    storage: "database", // the rate_limit table, so a restart doesn't reset the limits
     customRules: {
       "/sign-up/email": { window: 60, max: 3 },
       "/sign-in/email": { window: 60, max: 10 },
