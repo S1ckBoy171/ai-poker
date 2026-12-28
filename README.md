@@ -10,9 +10,11 @@ npx prisma migrate deploy  # create tables
 npm run dev                # http://localhost:3000
 npm test                   # poker engine checks
 npm run typecheck          # route types + tsc
+npm run test:api           # API tests against a running server (npm run build && npm start)
+npm run test:e2e           # browser tests (Playwright) against a running server; first: npx playwright install chromium
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build` and the API tests against a fresh Postgres on every pull request and every push to `main`.
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, `npm test`, `npm run build`, the API tests and the browser tests (`e2e/`: sign up, a hand at the Bots table on desktop and phone, two friends at a friend table, every home tab) against a fresh Postgres on every pull request and every push to `main`. A failed browser run keeps its report and traces as a build artifact.
 
 Everything needs an account (see Accounts), except playing at a friend table as a guest. The server listens on 127.0.0.1 only, and the API routes that spend your keys or change settings also accept requests only from the app's own page.
 
